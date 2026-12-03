@@ -49,6 +49,18 @@ final class Glyphs {
         c.drawText(s, cx, cy - (m.ascent + m.descent) / 2, text);
     }
 
+    void keyLabel(Canvas c, String value, float cx, float cy, float r, int alpha) {
+        if (value == null || value.isEmpty()) return;
+        float size = r * 0.32f;
+        text.setTextSize(size);
+        float width = Math.min(r * 1.8f, text.measureText(value) + r * 0.28f);
+        float height = r * 0.48f;
+        box.set(cx - width / 2, cy - height / 2, cx + width / 2, cy + height / 2);
+        fill.setColor(withAlpha(DEEP, alpha * 9 / 10));
+        c.drawRoundRect(box, height / 2, height / 2, fill);
+        label(c, value, cx, cy, size, withAlpha(CREAM, alpha));
+    }
+
     // A, B, X, Y: un círculo con su letra y un segundo aro fino por dentro
     void face(Canvas c, float cx, float cy, float r, String letter, boolean pressed, int alpha) {
         plate(alpha, pressed, r * 0.07f);
@@ -203,10 +215,15 @@ final class Glyphs {
 
     // Un stick: la base con un aro de marcas cada 45 grados, y la seta donde va el dedo (kx, ky de -1 a 1, y hacia abajo
     // positivo); con un dedo encima la seta se aclara, y en oro mientras es L3 / R3
-    // shape (Controls.SHAPES, 0 or 1 a circle) and plateColor are the base's, outline the width of its edges; picture is
-    // the knob, cut round or (ownShape) alone in its own shape
+    // shape (Controls.SHAPES, 0 or 1 a circle) and plateColor are the base's, outline the width of its edges; picture
+    // (ownShape) replaces the whole visible stick, otherwise it replaces the moving knob
     void stick(Canvas c, float cx, float cy, float r, float kx, float ky, boolean held, boolean pressed, int alpha,
                int shape, int plateColor, float outline, android.graphics.Bitmap picture, boolean ownShape) {
+        if (picture != null && ownShape) {
+            fitted(picture, cx, cy, r);
+            drawPicture(c, picture, alpha, pressed);
+            return;
+        }
         float round = shape <= 1 ? r : shape == 2 ? r * 0.38f : r * 0.08f;
         box.set(cx - r, cy - r, cx + r, cy + r);
         fill.setColor(withAlpha(plateColor != 0 ? plateColor : DEEP, alpha * 7 / 10));
@@ -233,23 +250,18 @@ final class Glyphs {
         }
         float knob = r * 0.42f, x = cx + kx * (r - knob * 0.6f), y = cy + ky * (r - knob * 0.6f);
         if (picture != null) {
-            if (ownShape) {
-                fitted(picture, x, y, knob);
-                drawPicture(c, picture, alpha, pressed);
-            } else {
-                path.reset();
-                path.addCircle(x, y, knob, Path.Direction.CW);
-                c.save();
-                c.clipPath(path);
-                box.set(x - knob, y - knob, x + knob, y + knob);
-                imagePaint.setAlpha(pressed ? alpha * 6 / 10 : held ? alpha : alpha * 9 / 10);
-                c.drawBitmap(picture, null, box, imagePaint);
-                c.restore();
-                if (outline > 0) {
-                    edge.setColor(withAlpha(pressed ? GOLD : BRONZE, alpha));
-                    edge.setStrokeWidth(knob * 0.1f * outline);
-                    c.drawCircle(x, y, knob, edge);
-                }
+            path.reset();
+            path.addCircle(x, y, knob, Path.Direction.CW);
+            c.save();
+            c.clipPath(path);
+            box.set(x - knob, y - knob, x + knob, y + knob);
+            imagePaint.setAlpha(pressed ? alpha * 6 / 10 : held ? alpha : alpha * 9 / 10);
+            c.drawBitmap(picture, null, box, imagePaint);
+            c.restore();
+            if (outline > 0) {
+                edge.setColor(withAlpha(pressed ? GOLD : BRONZE, alpha));
+                edge.setStrokeWidth(knob * 0.1f * outline);
+                c.drawCircle(x, y, knob, edge);
             }
             return;
         }
@@ -302,6 +314,9 @@ final class Glyphs {
             gear(c, cx, cy, r * 0.62f, color, pressed ? GOLD : plateColor != 0 ? plateColor : WINE, alpha);
         } else {
             float size = r * (text.length() <= 2 ? 0.95f : text.length() <= 4 ? 0.62f : text.length() <= 7 ? 0.44f : 0.32f);
+            this.text.setTextSize(size);
+            float width = this.text.measureText(text);
+            if (width > r * 1.8f) size *= r * 1.8f / width;
             label(c, text, cx, cy, size, color);
         }
         if (hold) {

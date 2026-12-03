@@ -13,6 +13,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -214,68 +215,172 @@ final class ModFiles {
     }
 
     static String importArchive(ContentResolver cr, Uri uri, File data) throws IOException {
+        return importArchive(cr, uri, data, null);
+    }
+
+    static String importArchive(ContentResolver cr, Uri uri, File data, String kind) throws IOException {
         try (InputStream in = cr.openInputStream(uri)) {
             if (in == null) throw new IOException("Cannot open archive");
-            return importArchive(in, displayName(cr, uri), data);
+            return importArchive(in, displayName(cr, uri), data, kind);
         }
     }
 
     static synchronized String importArchive(InputStream source, String filename, File data) throws IOException {
+        lastImported = null;
+        lastImportGameFiles = lastImportScripts = false;
+        return importArchive(source, filename, data, null, 0);
+    }
+
+    private static String importArchive(InputStream source, String filename, File data, String kind) throws IOException {
+        lastImported = null;
+        lastImportGameFiles = lastImportScripts = false;
+        return importArchive(source, filename, data, kind, 0);
+    }
+
+    private static String importArchive(InputStream source, String filename, File data, String kind, int depth) throws IOException {
+        if (depth > 8) throw new IOException("Mod archives are nested too deeply");
         File mods = modsDir(data);
         Files.createDirectories(mods.toPath());
         File work = Files.createTempDirectory(mods.toPath(), ".import-").toFile();
         try {
             File archive = new File(work, "archive");
             Files.copy(source, archive.toPath());
-            return installUnpacked(ModArchive.unpack(archive, work), filename, data, work);
+            Map<String, File> files = ModArchive.unpack(archive, work);
+            List<String> inner = new ArrayList<>(), paks = new ArrayList<>();
+            for (String name : files.keySet())
+                if (name.toLowerCase(Locale.ROOT).matches(".+\\.(?:zip|7z|rar)")) inner.add(name);
+                else if (PcPak.isBare(name)) paks.add(name);
+            if (inner.size() + paks.size() == files.size() && (!inner.isEmpty() || paks.size() > 1)) {
+                List<String> added = new ArrayList<>(), failed = new ArrayList<>();
+                for (String path : inner) {
+                    String name = path.substring(path.lastIndexOf('/') + 1);
+                    try (InputStream in = Files.newInputStream(files.get(path).toPath())) {
+                        added.add(importArchive(in, name, data, kind, depth + 1));
+                    } catch (IOException e) {
+                        failed.add(name + ": " + e.getMessage());
+                    }
+                }
+                for (String path : paks) {
+                    int slash = path.lastIndexOf('/');
+                    String name = slash > 0 ? path.substring(path.lastIndexOf('/', slash - 1) + 1, slash) : filename;
+                    Map<String, File> one = new LinkedHashMap<>();
+                    one.put(path, files.get(path));
+                    File own = Files.createTempDirectory(work.toPath(), "pak-").toFile();
+                    try {
+                        added.add(installUnpacked(one, name + ".pak", data, own, kind));
+                    } catch (PcPak.Unknown e) {
+                        failed.add(name + ": " + e.getMessage() + " (add it on its own to say which)");
+                    } catch (IOException e) {
+                        failed.add(name + ": " + e.getMessage());
+                    } finally {
+                        deleteTree(own);
+                    }
+                }
+                File last = lastImported;
+                if (added.isEmpty()) throw new IOException(String.join("; ", failed));
+                lastImported = last;
+                return String.join("; ", added) + (failed.isEmpty() ? "" : ". Not added: " + String.join("; ", failed));
+            }
+            return installUnpacked(files, filename, data, work, kind);
         } finally {
             deleteTree(work);
         }
     }
 
     static volatile File lastImported;  // (what the last import made: GameActivity says whether it needs a restart)
+    static volatile boolean lastImportGameFiles, lastImportScripts;
 
     static String installUnpacked(Map<String, File> files, String filename, File data, File work) throws IOException {
+        return installUnpacked(files, filename, data, work, null);
+    }
+
+    static String installUnpacked(Map<String, File> files, String filename, File data, File work, String kind) throws IOException {
         File dest = freeDir(data, folderName(filename, "Mod"));
-        lastImported = dest;
         File staged = new File(work, "ready");
         Files.createDirectory(staged.toPath());
+        List<String> paks = new ArrayList<>();
+        for (String name : files.keySet()) if (PcPak.isBare(name)) paks.add(name);
+        PcPak.unnamed = 0;
+        PcLooseMod.updated = PcLooseMod.unmatched = 0;
+        RiseTexture.bigger = 0;
+        File switchPak = null;
+        if (!paks.isEmpty() && files.keySet().stream().noneMatch(n -> n.matches("(?i)(?:.*/)?(?:natives|romfs)/.+"))) {
+            File game = PcLooseMod.romfs(data);
+            List<File> pcPaks = new ArrayList<>(), switchPaks = new ArrayList<>();
+            files = new LinkedHashMap<>(files);
+            for (String name : paks) {
+                File pak = files.remove(name);
+                boolean nsw = kind != null ? kind.equals("switch") : PcPak.isSwitch(pak, game);
+                (nsw ? switchPaks : pcPaks).add(pak);
+            }
+            if (switchPaks.size() > 1 || (!switchPaks.isEmpty() && !pcPaks.isEmpty()))
+                throw new IOException("more than one .pak, not all PC ones. Add each Switch .pak as a mod of its own");
+            if (!pcPaks.isEmpty()) {
+                try {
+                    files.putAll(PcPak.unpack(pcPaks, data, work));
+                } catch (PcPak.Unknown e) {
+                    if (kind == null) throw e;
+                    throw new IOException("none of its files are in the PC game's file list, so none can be converted");
+                }
+            } else switchPak = switchPaks.get(0);
+        }
         Map<String, File> pc = PcLooseMod.select(files);
         int scripts = stageFramework(files, staged);
+        int quests = stageQuests(files, staged);
         String description;
         if (!pc.isEmpty()) {
             File game = PcLooseMod.romfs(data);
             int slot = PcLooseMod.nextSlot(data, game);
             File romfs = new File(staged, "romfs");
             Files.createDirectory(romfs.toPath());
-            int count = PcLooseMod.convert(pc, game, work, new File(romfs, PcLooseMod.name(slot)));
+            int count = PcLooseMod.convert(pc, game, data, work, new File(romfs, PcLooseMod.name(slot)));
             Files.write(new File(staged, PcLooseMod.MARKER).toPath(),
                     Long.toString(PcLooseMod.nextOrder(data)).getBytes(StandardCharsets.UTF_8));
             description = count + " PC resources converted";
+            if (PcLooseMod.updated > 0)
+                description += " (" + PcLooseMod.updated + " brought up to the Switch game's class versions)";
+            if (RiseTexture.bigger > 0)
+                description += " (" + RiseTexture.bigger + " textures kept at their PC size: no smaller copy in them)";
+            if (PcPak.unnamed > 0)
+                description += " (" + PcPak.unnamed + " of the .pak's files left out: no known name)";
+            if (PcLooseMod.unmatched > 0)
+                description += " (" + PcLooseMod.unmatched + " class versions not found in the Switch game: a weapon or prefab may not load)";
             long inactive =
                     files.keySet().stream().filter(n -> n.matches("(?i)(?:.*/)?natives/stm/.+")).count() - pc.size();
             if (inactive > 0)
                 description += ", " + inactive + " inactive or metadata files skipped";
-        } else if (scripts == 0
+        } else if (switchPak != null) {
+            File romfs = new File(staged, "romfs");
+            Files.createDirectory(romfs.toPath());
+            int slot = PcLooseMod.nextSlot(data, PcLooseMod.romfs(data));
+            Files.move(switchPak.toPath(), new File(romfs, PcLooseMod.name(slot)).toPath());
+            Files.write(new File(staged, PcLooseMod.MARKER).toPath(),
+                    Long.toString(PcLooseMod.nextOrder(data)).getBytes(StandardCharsets.UTF_8));
+            description = "Switch .pak";
+        } else if (scripts + quests == 0
                 || files.keySet().stream().anyMatch(
                         n -> n.matches("(?i)(?:.*/)?(?:natives|romfs|cheats|exefs)/.+"))) {
             description = installSwitch(files, staged);
         } else {
             description = "";
         }
-        if (scripts > 0) {
+        if (scripts + quests > 0) {
             if (pc.isEmpty())
                 Files.write(new File(staged, PcLooseMod.LUA_ORDER).toPath(),
                         Long.toString(PcLooseMod.nextOrder(data)).getBytes(StandardCharsets.UTF_8));
-            description += (description.isEmpty() ? "" : ", ") + scripts + " Lua/data files";
+            if (scripts > 0) description += (description.isEmpty() ? "" : ", ") + scripts + " Lua/data files";
         }
+        if (quests > 0) description += (description.isEmpty() ? "" : ", ") + quests + " quest files";
         Files.move(staged.toPath(), dest.toPath());
+        lastImported = dest;
+        lastImportGameFiles |= gameFiles(dest);
+        lastImportScripts |= scripts(dest);
         return "\"" + dest.getName() + "\": " + description;
     }
 
     private static int stageFramework(Map<String, File> files, File staged) throws IOException {
         boolean explicit =
-                files.keySet().stream().anyMatch(p -> p.matches("(?i)(?:.*/)?reframework/(autorun|data|images|fonts)/.+"));
+                files.keySet().stream().anyMatch(p -> p.matches("(?i)(?:.*/)?reframework/(autorun|data|images|fonts|quests)/.+"));
         String wrapper = null;
         if (!explicit) {
             java.util.regex.Pattern autorun = java.util.regex.Pattern.compile("(?i)^((?:.*/)?)autorun/.+");
@@ -304,7 +409,7 @@ final class ModFiles {
         }
         String prefixPattern = explicit ? "(?:(.*)/)?reframework/" : java.util.regex.Pattern.quote(wrapper);
         java.util.regex.Pattern layout =
-                java.util.regex.Pattern.compile("(?i)^" + prefixPattern + "(autorun|data|images|fonts)/(.+)$");
+                java.util.regex.Pattern.compile("(?i)^" + prefixPattern + "(autorun|data|images|fonts|quests)/(.+)$");
         java.util.Set<String> paths = new java.util.HashSet<>();
         String root = null;
         for (Map.Entry<String, File> entry : files.entrySet()) {
@@ -331,6 +436,23 @@ final class ModFiles {
         return paths.size();
     }
 
+    private static int stageQuests(Map<String, File> files, File staged) throws IOException {
+        java.util.regex.Pattern quest =
+                java.util.regex.Pattern.compile("(?i)^(?:.*/)?quests/((?:spawn/stage/)?[^/]+\\.json)$");
+        java.util.Set<String> paths = new java.util.HashSet<>();
+        for (Map.Entry<String, File> entry : files.entrySet()) {
+            java.util.regex.Matcher match = quest.matcher(entry.getKey());
+            if (!match.matches() || entry.getKey().toLowerCase(Locale.ROOT).contains("reframework/")) continue;
+            String relative = match.group(1);
+            File dest = new File(new File(new File(staged, "reframework"), "quests"), relative);
+            if (!paths.add(relative.toLowerCase(Locale.ROOT)) || dest.exists())
+                throw new IOException("Duplicate quest file: " + relative);
+            Files.createDirectories(dest.getParentFile().toPath());
+            Files.copy(entry.getValue().toPath(), dest.toPath());
+        }
+        return paths.size();
+    }
+
     private static String installSwitch(Map<String, File> files, File staged) throws IOException {
         String prefix = null;
         boolean loose = false;
@@ -344,7 +466,20 @@ final class ModFiles {
             if (prefix != null) break;
             loose = true;
         }
-        if (prefix == null) throw new IOException("No natives/STM, romfs, exefs, cheats or natives folder");
+        if (prefix == null) {
+            boolean pak = false, plugin = false, questLoader = false;
+            for (String name : files.keySet()) {
+                String lower = name.toLowerCase(Locale.ROOT);
+                pak |= lower.endsWith(".pak");
+                plugin |= lower.endsWith(".dll");
+                questLoader |= lower.endsWith("risequestloader.dll");
+            }
+            if (pak) throw new IOException("a PC .pak mod. Only its loose files can be added (natives/STM: many mods offer "
+                    + "a loose or Fluffy Mod Manager version)");
+            if (questLoader) throw new IOException("Quest Loader, which the port has built in: add the quest mods themselves");
+            if (plugin) throw new IOException("a REFramework plugin (.dll): Windows code, which can't run on Android");
+            throw new IOException("No natives/STM, romfs, exefs, cheats or natives folder");
+        }
         int count = 0;
         boolean exefs = false;
         for (Map.Entry<String, File> e : files.entrySet()) {

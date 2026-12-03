@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <fstream>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -26,6 +27,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "nnsdk/ini.h"
 #include "nnsdk/nvn/commands.h"
 #include "nnsdk/nvn/count_check.h"
 #include "nnsdk/nvn/vertex_fetch.h"
@@ -33,6 +35,7 @@
 #include "nnsdk/nvn/flags.h"
 #include "nnsdk/nvn/objects.h"
 #include "nnsdk/nvn/spirv_cache.h"
+#include "nnsdk/nvn/shader_pack.h"
 #include "nnsdk/nvn/shadow_control.h"
 #include "nvn_shader.h"
 #include "nvn_traductor_huella.h"  // NVN_TRADUCTOR_HUELLA (la genera runtime/recompiler/CMakeLists.txt)
@@ -62,6 +65,7 @@ std::atomic<int64_t> g_opt_us{0};
 // El hilo de la precarga (prefetch_loop): sus fallos no se cuentan ni se vuelcan (el código pudo cambiar o liberarse entre
 // SetShaders y la traducción; el ejecutor lo vuelve a intentar al enlazarlo).
 thread_local bool t_prefetch = false;
+thread_local bool t_warm = false;
 thread_local bool t_plain_translation = false;
 thread_local bool t_compute_opt_requested = false;
 thread_local bool t_async_opt_missed = false;
@@ -77,12 +81,14 @@ constexpr uint32_t kKeyVersion = 5;
 
 // <datos>/spirv.bin: se empieza a leer con el primer programa del juego, bastante antes de su primer draw.
 // <datos>/no_spirv_cache al arrancar: sin fichero (y, en vivo, sin buscar ni guardar: se traduce todo como antes).
+void start_warmup();
 void open_spirv_cache() {
     static std::once_flag once;
     std::call_once(once, [] {
         if (NVN_FLAG("no_spirv_cache")) return;
         const char* data = getenv("NIER_DATA");
         nvn::spirv_cache::global().open(std::string(data ? data : "/sdcard/NieR") + "/spirv.bin", NVN_TRADUCTOR_HUELLA);
+        start_warmup();
     });
 }
 
@@ -209,7 +215,7 @@ uint32_t spirv_opt_stages() {
 
 // Lo que hizo spirv-opt con una traducción recién hecha (las de la caché no lo dicen): cuenta, y una línea por huella.
 void note_spirv_opt(uint64_t print, const nvnshader::Translated& t) {
-    if (!t.spirv_opt) return;
+    if (!t.spirv_opt || t_warm) return;
     (t.spirv_opt > 0 ? g_opt_done : g_opt_failed)++;
     g_opt_us += t.spirv_opt_us;
     static std::mutex m;
@@ -261,6 +267,40 @@ int uniform_barrier_entry(uint64_t print) {
 // Clave de la caché: todo lo que decide la traducción. El código hasta sus constantes (lo que hay tras ellas no es del
 // programa), las constantes que se le dan (c1), las opciones (las del dispositivo y los interruptores incluidos) y las
 // listas y variables de depuración que la cambian. Sin sección de control no se sabe dónde acaba el código: sin clave.
+// Texture handles each shader reads from places the game binds to integer formats (nvnshader::Options::integer_handles),
+// as the executor sees them (note_integer_texture). Kept in <data>/integer_textures.txt, one "print cbuf offset" in hex
+// per line, so the next start translates those shaders with them.
+std::mutex g_integer_mutex;
+std::unordered_map<uint64_t, std::vector<uint32_t>> g_integer_handles;
+bool g_integer_loaded = false;
+
+std::string integer_file() { return nnsdk::ini::data_dir() + "/integer_textures.txt"; }
+
+void load_integer_handles() {  // (with g_integer_mutex held)
+    if (g_integer_loaded) return;
+    g_integer_loaded = true;
+    FILE* f = fopen(integer_file().c_str(), "r");
+    if (!f) return;
+    unsigned long long print;
+    unsigned index, offset;
+    size_t n = 0;
+    while (fscanf(f, "%llx %x %x", &print, &index, &offset) == 3) {
+        if (!print || index > 0xffff || offset > 0xffff) continue;
+        std::vector<uint32_t>& list = g_integer_handles[print];
+        const uint32_t at = index << 16 | (offset & 0xffff);
+        if (std::find(list.begin(), list.end(), at) == list.end()) list.push_back(at), n++;
+    }
+    fclose(f);
+    NVN_LOG("integer textures: %zu handles in %zu shaders\n", n, g_integer_handles.size());
+}
+
+std::vector<uint32_t> integer_handles(uint64_t print) {
+    std::lock_guard lock(g_integer_mutex);
+    load_integer_handles();
+    auto it = g_integer_handles.find(print);
+    return it == g_integer_handles.end() ? std::vector<uint32_t>{} : it->second;
+}
+
 bool translation_key(const nvn::ProgramStage& stage, size_t bound, const nvnshader::Options& o, bool keep_barriers,
                      nvn::spirv_cache::Key& key) {
     const size_t n = code_length(stage);
@@ -290,6 +330,10 @@ bool translation_key(const nvn::ProgramStage& stage, size_t bound, const nvnshad
     if (o.broken_pack_half) h.u32(0x48414C34);  // (only where it's on; 3: F2F.F16.F32 through it too; 4: the point size)
     if (o.demote_reorder) h.u32(0x44454D4F);  // (only where it's on: other GPUs keep their keys)
     if (o.warp_barriers) h.u32(0x57415250);  // (only where it's on: other GPUs keep their keys)
+    if (o.integer_handles_count) {
+        h.u32(0x494E5448);
+        for (uint32_t k = 0; k < o.integer_handles_count; k++) h.u32(o.integer_handles[k]);
+    }
     if (!o.multi_viewport) h.u32(0x4D56);  // (solo sin multiViewport: las claves de siempre no cambian)
     h.u32(o.shared_to_local);
     h.u32(o.optimize_stages);
@@ -345,6 +389,9 @@ bool translate_stage(nvn::ProgramStage& out, uint64_t previous_stores = ~0ull, i
     const bool compute = magic == nvnshader::kNvnComputeCodeMagic;
     const uint64_t print = code_print(out, bound);
     out.print = print;
+    const std::vector<uint32_t> integers = integer_handles(print);
+    options.integer_handles = integers.data();
+    options.integer_handles_count = static_cast<uint32_t>(integers.size());
     {
         std::lock_guard lock(g_prints_mutex);
         g_prints.insert(print);
@@ -379,8 +426,10 @@ bool translate_stage(nvn::ProgramStage& out, uint64_t previous_stores = ~0ull, i
             return driver.driverID == VK_DRIVER_ID_MESA_PANVK;
         }();
         // El driver de ARM sin draw-indirect-count (Dimensity 720): sin ellas el culling de la GPU da cuentas malas y,
-        // con exact draw counts, faltaba el suelo; con ellas salía bien. Ahí también por defecto.
-        const bool old_arm = !c->draw_indexed_indirect_count && c->props.vendorID == 0x13B5;
+        // con exact draw counts, faltaba el suelo; con ellas salía bien. That culling is off on Mali now (game_tweaks.cpp),
+        // and with them that driver lit scenes by their glowing parts only (the forward pass's light lists came out
+        // empty): so there they come with the culling only, when gpu_occlusion turns it back on.
+        const bool old_arm = !c->draw_indexed_indirect_count && c->props.vendorID == 0x13B5 && NVN_FLAG("gpu_occlusion");
         const bool short_ok = NVN_FLAG("short_subgroups") || ((panvk || old_arm) && !NVN_FLAG("no_short_subgroups"));
         if (options.subgroup_size < 32 && !short_ok) {
             static bool logged = false;
@@ -670,6 +719,23 @@ nvn::Program* nvn::find_program(const void* program) {
     return result;
 }
 
+bool nvn::note_integer_texture(uint64_t print, uint32_t cbuf_index, uint32_t cbuf_offset) {
+    if (!print || cbuf_index > 0xffff || cbuf_offset > 0xffff) return false;
+    const uint32_t at = cbuf_index << 16 | cbuf_offset;
+    std::lock_guard lock(g_integer_mutex);
+    load_integer_handles();
+    std::vector<uint32_t>& list = g_integer_handles[print];
+    if (std::find(list.begin(), list.end(), at) != list.end()) return false;
+    list.push_back(at);
+    if (FILE* f = fopen(integer_file().c_str(), "a")) {
+        fprintf(f, "%016llx %x %x\n", static_cast<unsigned long long>(print), cbuf_index, cbuf_offset);
+        fclose(f);
+    }
+    NVN_LOG("shader %016llx: c%u[0x%x] is an integer texture, translated as one from the next start\n",
+            static_cast<unsigned long long>(print), cbuf_index, cbuf_offset);
+    return true;
+}
+
 namespace {
 
 // Las constantes del propio shader (su c1), tras el código: code + control[0x700] hasta code + control[0x704].
@@ -842,6 +908,86 @@ void prefetch(uint64_t code, const void* control) {
         g_prefetch_queue.push_back({code, control, std::chrono::steady_clock::now()});
     }
     g_prefetch_cv.notify_one();
+}
+
+// The imported pack is compiled slowly on little cores after startup; gameplay still fills cache misses normally.
+void warmup_loop(std::string dir) {
+    pthread_setname_np(pthread_self(), "ShaderWarmup");
+    setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), 19);
+    nvn::pin_background_thread();
+    t_prefetch = t_warm = true;
+    std::this_thread::sleep_for(std::chrono::seconds(60));
+    std::ifstream pack(dir + "/rise_shaders.pack", std::ios::binary);
+    if (!pack) return;
+    std::vector<nvn::shader_pack::Shader> shaders;
+    if (!nvn::shader_pack::read(pack, shaders)) {
+        NVN_LOG("shader warm-up: invalid or unsupported rise_shaders.pack\n");
+        return;
+    }
+    auto& cache = nvn::spirv_cache::global();
+    if (!cache.wait_loaded(std::chrono::seconds(30))) return;
+    const std::string done_path = dir + "/spirv_warm.done";
+    std::unordered_set<uint64_t> done;
+    if (cache.stats().loaded == 0) {
+        unlink(done_path.c_str());
+    } else {
+        std::ifstream previous(done_path, std::ios::binary);
+        uint64_t print = 0;
+        while (done.size() < shaders.size() && previous.read(reinterpret_cast<char*>(&print), 8)) done.insert(print);
+    }
+    const bool all = NVN_FLAG("warmup_all");
+    std::erase_if(shaders, [&](const auto& s) {
+        return s.stage != 5 || (!all && s.size < nvn::shader_pack::kWarmMin) || done.count(s.print);
+    });
+    if (shaders.empty()) return;
+    std::sort(shaders.begin(), shaders.end(), [](const auto& a, const auto& b) { return a.size > b.size; });
+    NVN_LOG("shader warm-up: %zu compute shaders to build (%zu done before)\n", shaders.size(), done.size());
+    std::ofstream completed(done_path, std::ios::binary | std::ios::app);
+    std::vector<uint8_t> control(nvn::shader_pack::kControlBytes), code;
+    const auto start = std::chrono::steady_clock::now();
+    size_t failed = 0;
+    for (size_t k = 0; k < shaders.size(); ++k) {
+        const auto& s = shaders[k];
+        while (NVN_FLAG("no_shader_warmup") || NVN_FLAG("no_spirv_cache") ||
+               available_mb() < (s.size > 128 * 1024 ? 2048 : 1536))
+            std::this_thread::sleep_for(std::chrono::seconds(5));
+        code.assign(size_t(s.size) + 0x1000, 0);
+        pack.clear();
+        pack.seekg(static_cast<std::streamoff>(s.offset));
+        if (!pack.read(reinterpret_cast<char*>(control.data()), control.size()) ||
+            !pack.read(reinterpret_cast<char*>(code.data()), s.size)) break;
+        nvn::ProgramStage stage;
+        stage.code = reinterpret_cast<uint64_t>(code.data());
+        stage.control = control.data();
+        set_stage_constants(stage);
+        const bool ok = code_print(stage, code.size()) == s.print &&
+                        translate_stage(stage, ~0ull, 0, code.size());
+        const VkDevice device = nvn::vk()->device;
+        if (stage.module) vkDestroyShaderModule(device, stage.module, nullptr);
+        if (stage.stripped_module) vkDestroyShaderModule(device, stage.stripped_module, nullptr);
+        if (ok) {
+            cache.wait_idle();  // Drain cache writes before saving progress.
+            if (completed) {
+                completed.write(reinterpret_cast<const char*>(&s.print), 8);
+                completed.flush();
+            }
+        } else {
+            ++failed;
+        }
+        if ((k + 1) % 100 == 0 || k + 1 == shaders.size())
+            NVN_LOG("shader warm-up: %zu/%zu (%zu failed), %.0f s, spirv.bin %llu MB\n", k + 1, shaders.size(), failed,
+                    std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(),
+                    static_cast<unsigned long long>(cache.stats().file_bytes >> 20));
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+}
+
+void start_warmup() {
+    if (NVN_FLAG("no_spirv_cache")) return;
+    const char* data = getenv("NIER_DATA");
+    const std::string dir = data ? data : "/sdcard/NieR";
+    if (access((dir + "/rise_shaders.pack").c_str(), R_OK) == 0)
+        std::thread(warmup_loop, dir).detach();
 }
 
 // --- Graphics shaders translated in the background ---

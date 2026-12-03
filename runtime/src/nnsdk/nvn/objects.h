@@ -1,5 +1,6 @@
 #pragma once
 #include <atomic>
+#include <chrono>
 // Objetos NVN inicializados que comparten varios archivos (pools, texturas, samplers, programas,
 // ventana). Los objetos del juego son opacos: se asocian por dirección a estos.
 
@@ -143,6 +144,7 @@ struct Texture {
     // cada frame: un draw que no se dibuje uno de ellos sale en el siguiente; ver las pipelines en segundo plano).
     uint64_t rt_frame = 0;
     uint64_t gpu_write_frame = 0;  // last executor frame the GPU wrote it (any way)
+    std::chrono::steady_clock::time_point last_used{};  // last frame that bound or created the image
     uint64_t content_version = 1;  // image writes invalidate a sampled attachment snapshot
     uint32_t returned = 0;         // times its level 0 went back to its memory (linear: the CPU reads it, executor.cpp)
     bool rt_recurring = false;
@@ -377,6 +379,8 @@ bool refresh_async_shader(ProgramStage& stage);
 // The same, but a graphics stage that isn't in the SPIR-V cache yet goes to a background thread instead (program.cpp):
 // 0, done here as ensure_translated (stage.module says if it worked); 1, queued (draws with it wait).
 int translate_or_queue(ProgramStage& stage);
+// Records integer resource bindings for shader translations at the next start.
+bool note_integer_texture(uint64_t print, uint32_t cbuf_index, uint32_t cbuf_offset);
 // Precarga (program.cpp): el hilo que traduce los shaders al fijarlos le pasa al ejecutor cada compute traducido, para
 // crear su pipeline antes del primer dispatch (la toma warm_take).
 void prefetch_compute_pipeline(const ProgramStage& stage);

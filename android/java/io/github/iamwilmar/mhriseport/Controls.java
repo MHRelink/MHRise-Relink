@@ -3,6 +3,8 @@ package io.github.iamwilmar.mhriseport;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import java.util.Arrays;
+
 // Los ajustes de los controles, guardados en las preferencias de la app ("controles"): los táctiles (si se ven, su
 // opacidad y tamaño, la vibración, deslizar de un botón a otro, la zona muerta de sus sticks), dónde está cada control,
 // los combos (un botón en pantalla, o uno del mando, que pulsa varios de la consola) y el mando físico (zona muerta,
@@ -37,9 +39,10 @@ final class Controls {
     // Los controles en pantalla. Cada uno: dónde está su centro (fracción del ancho y del alto de la pantalla), su tamaño
     // (1: el suyo) y si se ve.
     enum Ctl {
-        LSTICK, RSTICK, DPAD, A, B, X, Y, L, R, ZL, ZR, MINUS, PLUS, L3, R3, MENU, MOD, AUTO_ZR, TARGET_LOCK,
+        LSTICK, RSTICK, DPAD, A, B, X, Y, L, R, ZL, ZR, MINUS, PLUS, L3, R3, MENU, MOD, AUTO_ZR,
         DPAD_TOGGLE, HUD_MAP, HUD_ITEMS, COMBO1, COMBO2, COMBO3, COMBO4,
-        COMBO5, COMBO6, COMBO7, COMBO8, HUD_WIREBUG, HUD_SCROLL, HUD_RADIAL, HUD_SHORTCUT;
+        COMBO5, COMBO6, COMBO7, COMBO8, HUD_WIREBUG, HUD_SCROLL, HUD_RADIAL, HUD_SHORTCUT,
+        WIREBUG_A, WIREBUG_X, WIREBUG_B, PALAMUTE;
 
         boolean combo() { return ordinal() >= COMBO1.ordinal() && ordinal() <= COMBO8.ordinal(); }
         int comboIndex() { return ordinal() - COMBO1.ordinal(); }
@@ -69,7 +72,6 @@ final class Controls {
         {0.50f, 0.07f, 1}, // MENU
         {0.34f, 0.07f, 1}, // MOD (the MOD UI: only there with Lua scripts installed)
         {0.20f, 0.25f, 0.8f}, // AUTO_ZR
-        {0.72f, 0.23f, 0.8f}, // TARGET_LOCK
         {0.32f, 0.60f, 0.7f}, // DPAD_TOGGLE
         {RiseMapLayout.HOME_X, RiseMapLayout.HOME_Y, 1}, // HUD_MAP (editor handle)
         {RiseItemBarLayout.HOME_X, RiseItemBarLayout.HOME_Y, 1}, // HUD_ITEMS (editor handle)
@@ -85,11 +87,16 @@ final class Controls {
         {RiseWeaponScrollLayout.HOME_X, RiseWeaponScrollLayout.HOME_Y, 1}, // HUD_SCROLL
         {RiseRadialLayout.HOME_X, RiseRadialLayout.HOME_Y, 1}, // HUD_RADIAL
         {RiseShortcutLayout.HOME_X, RiseShortcutLayout.HOME_Y, 1}, // HUD_SHORTCUT
+        {0.8964f, 0.4571f, 1}, // WIREBUG_A
+        {0.8887f, 0.3139f, 1}, // WIREBUG_X
+        {0.8887f, 0.6000f, 1}, // WIREBUG_B
+        {0.36f, 0.50f, 0.8f}, // PALAMUTE
     };
 
     // Combos are also the layout editor's added buttons (Add, or Copy as a new button): every button on the screen
     // that isn't one of the console's is a combo, so a controller button can always fire it too.
     static final int COMBOS = 8;
+    static final int ACTION_BARS = 14, WHEELS = 3, WHEEL_BUTTONS = 4;
 
     // A button's look in the layout editor: its shape (0 its own) and an icon instead of its letters (0 none)
     static final String[] SHAPES = {"Its own", "Circle", "Rounded square", "Square"};
@@ -113,10 +120,10 @@ final class Controls {
     boolean cameraSwipe = true; // dragging on the game (away from the controls) turns the camera
     boolean buttonCameraSwipe = true;
     int swipeSpeed = 100;       // %: how far the camera turns for a drag
-    boolean itemBarTouch = true; // the lower-right hunting HUD: tap to use, horizontal swipe to change items
     boolean autoZr = false;
     boolean floatingLeftStick = false;
     boolean androidBackOpensSettings = false;
+    boolean hideOnPad = true;
     final float[][] place = new float[Ctl.values().length][3];
     final boolean[] shown = new boolean[Ctl.values().length];
     final int[] shape = new int[Ctl.values().length];  // SHAPES
@@ -133,6 +140,11 @@ final class Controls {
     boolean grid = false;  // the layout editor's grid: shown, and what's dragged snaps to it
     // Los combos
     final long[] combo = new long[COMBOS];     // los botones que pulsa (0: ninguno, y no sale en pantalla)
+    int activeActionBar;
+    final String[] actionBarLayout = new String[ACTION_BARS];
+    final long[][] actionBarCombo = new long[ACTION_BARS][COMBOS];
+    final boolean[] wheelEnabled = new boolean[WHEELS];
+    final int[][] wheelCombo = {{1, 2, 3, 4}, {1, 2, 3, 4}, {1, 2, 3, 4}};
     // Button mapping: the controller key (an Android keycode) that presses each of BUTTONS instead of its own
     // (0: the usual one). Analog triggers count as L2 / R2 and a hat as the d-pad keys (android_main.cpp).
     final int[] mapKey = new int[BUTTONS.length];
@@ -169,15 +181,27 @@ final class Controls {
         }
     }
 
-    // An added button's name: "Button n" for one of a single button, "Combo n" for several, each counted on its own in
-    // the combos' order (an empty one: "Combo n" by its place)
+    private void resetControl(Ctl c) {
+        int k = c.ordinal();
+        place[k] = HOME[k].clone();
+        shown[k] = shownByDefault(c);
+        shape[k] = icon[k] = color[k] = 0;
+        hold[k] = false;
+        alpha[k] = outline[k] = 100;
+        fit[k] = false;
+        label[k] = null;
+    }
+
     String comboName(int i) {
-        if (combo[i] == 0) return "Empty " + (i + 1);
-        boolean single = Long.bitCount(combo[i]) == 1;
-        int n = 0;
-        for (int k = 0; k <= i; k++)
-            if (combo[k] != 0 && (Long.bitCount(combo[k]) == 1) == single) n++;
-        return (single ? "Button " : "Combo ") + n;
+        String name = label[Ctl.COMBO1.ordinal() + i];
+        return name == null ? "Combo " + (i + 1) : name;
+    }
+
+    static String cleanComboLabel(String value) {
+        if (value == null) return null;
+        String name = value.trim();
+        if (name.length() > 24) name = name.substring(0, 24);
+        return name.isEmpty() ? null : name;
     }
 
     // A control's name in the menus (combos by comboName)
@@ -192,14 +216,17 @@ final class Controls {
             case MENU: return "Menu";
             case MOD: return "MOD UI";
             case AUTO_ZR: return "Auto ZR";
-            case TARGET_LOCK: return "Lock";
             case DPAD_TOGGLE: return "D-pad ±";
+            case PALAMUTE: return "Ride / 骑狗";
             case HUD_MAP: return "Map / 地图";
             case HUD_ITEMS: return "Items / 道具袋";
             case HUD_WIREBUG: return "Wirebug / 翔虫";
             case HUD_SCROLL: return "Weapon scroll / 技书";
             case HUD_RADIAL: return "Radial / 轮盘";
             case HUD_SHORTCUT: return "Shortcut / 快捷栏";
+            case WIREBUG_A: return "Wirebug A / 翔虫 A";
+            case WIREBUG_X: return "Wirebug X / 翔虫 X";
+            case WIREBUG_B: return "Wirebug B / 翔虫 B";
             case MINUS: return "−";
             case PLUS: return "+";
             default:
@@ -219,10 +246,10 @@ final class Controls {
         cameraSwipe = prefs.getBoolean("camera_swipe", cameraSwipe);
         buttonCameraSwipe = prefs.getBoolean("button_camera_swipe", buttonCameraSwipe);
         swipeSpeed = prefs.getInt("swipe_speed", swipeSpeed);
-        itemBarTouch = prefs.getBoolean("item_bar_touch", itemBarTouch);
         autoZr = prefs.getBoolean("auto_zr", autoZr);
         floatingLeftStick = prefs.getBoolean("floating_left_stick", floatingLeftStick);
         androidBackOpensSettings = prefs.getBoolean("android_back_settings", androidBackOpensSettings);
+        hideOnPad = prefs.getBoolean("hide_on_pad", hideOnPad);
         padDeadzone = prefs.getInt("zona_mando", padDeadzone);
         trigger = prefs.getInt("gatillo", trigger);
         rightAxes = prefs.getInt("stick_derecho", rightAxes);
@@ -273,6 +300,7 @@ final class Controls {
             shortcut[0] = RiseShortcutLayout.migrateX(shortcut[0]); shortcut[1] = RiseShortcutLayout.migrateY(shortcut[1]);
         }
         clampHudPositions();
+        loadActionBars();
         if (layoutVersion == 2) edit().apply();
     }
 
@@ -286,6 +314,136 @@ final class Controls {
         float[] radial = place[Ctl.HUD_RADIAL.ordinal()], shortcut = place[Ctl.HUD_SHORTCUT.ordinal()];
         radial[0] = RiseRadialLayout.x(radial[0]); radial[1] = RiseRadialLayout.y(radial[1]);
         shortcut[0] = RiseShortcutLayout.x(shortcut[0]); shortcut[1] = RiseShortcutLayout.y(shortcut[1]);
+    }
+
+    private void loadActionBars() {
+        activeActionBar = clampInt(prefs.getInt("action_bar_active", 0), 0, ACTION_BARS - 1);
+        boolean found = false;
+        for (int i = 0; i < ACTION_BARS; i++) {
+            actionBarLayout[i] = prefs.getString("action_bar_layout_" + i, null);
+            found |= actionBarLayout[i] != null;
+            for (int k = 0; k < COMBOS; k++)
+                actionBarCombo[i][k] = prefs.getLong("action_bar_combo_" + i + "_" + k,
+                        i == activeActionBar ? combo[k] : 0);
+        }
+        if (!found) {
+            activeActionBar = 0;
+            captureActionBar();
+            return;
+        }
+        if (actionBarLayout[0] == null) {
+            actionBarLayout[0] = actionBarSnapshot();
+            System.arraycopy(combo, 0, actionBarCombo[0], 0, COMBOS);
+        }
+        if (actionBarLayout[activeActionBar] == null) activeActionBar = 0;
+        if (actionBarLayout[activeActionBar] != null) {
+            applyActionBarLayout(actionBarLayout[activeActionBar]);
+            System.arraycopy(actionBarCombo[activeActionBar], 0, combo, 0, COMBOS);
+        }
+        captureActionBar();
+    }
+
+    private String actionBarSnapshot() {
+        StringBuilder b = new StringBuilder();
+        for (Ctl c : Ctl.values()) {
+            int k = c.ordinal();
+            b.append(c.name()).append(':').append(place[k][0]).append(',').append(place[k][1]).append(',')
+                    .append(place[k][2]).append(',').append(shown[k] ? '1' : '0').append(',').append(shape[k]).append(',')
+                    .append(icon[k]).append(',').append(hold[k] ? '1' : '0').append(',').append(alpha[k]).append(',')
+                    .append(color[k]).append(',').append(outline[k]).append(',').append(fit[k] ? '1' : '0').append(';');
+            if (label[k] != null) b.append("@label.").append(c.name()).append(':')
+                    .append(java.util.Base64.getEncoder().encodeToString(label[k].getBytes(java.nio.charset.StandardCharsets.UTF_8))).append(';');
+        }
+        b.append("@wheels:");
+        for (int i = 0; i < WHEELS; i++) b.append(wheelEnabled[i] ? '1' : '0').append(i + 1 == WHEELS ? ';' : ',');
+        for (int i = 0; i < WHEELS; i++) {
+            b.append("@wheel").append(i).append(':');
+            for (int j = 0; j < WHEEL_BUTTONS; j++)
+                b.append(wheelCombo[i][j]).append(j + 1 == WHEEL_BUTTONS ? ';' : ',');
+        }
+        return b.toString();
+    }
+
+    private void applyActionBarLayout(String snapshot) {
+        if (snapshot == null) return;
+        resetWheels();
+        Arrays.fill(label, null);
+        boolean[] wirebugs = new boolean[3];
+        boolean palamute = false;
+        for (String item : snapshot.split(";")) {
+            String[] kv = item.split(":", 2);
+            if (kv.length != 2) continue;
+            String[] v = kv[1].split(",");
+            try {
+                if (kv[0].startsWith("@label.")) {
+                    label[Ctl.valueOf(kv[0].substring(7)).ordinal()] = new String(java.util.Base64.getDecoder().decode(kv[1]),
+                            java.nio.charset.StandardCharsets.UTF_8);
+                } else if (kv[0].equals("@wheels") && v.length == WHEELS) {
+                    for (int i = 0; i < WHEELS; i++) wheelEnabled[i] = v[i].equals("1");
+                } else if (kv[0].startsWith("@wheel") && v.length == WHEEL_BUTTONS) {
+                    int wheel = Integer.parseInt(kv[0].substring(6));
+                    if (wheel < 0 || wheel >= WHEELS) continue;
+                    for (int i = 0; i < WHEEL_BUTTONS; i++) {
+                        int mapping = Integer.parseInt(v[i]);
+                        wheelCombo[wheel][i] = mapping >= 0 && mapping <= COMBOS ? mapping : 0;
+                    }
+                } else {
+                    Ctl c = Ctl.valueOf(kv[0]);
+                    if (v.length < 11) continue;
+                    int k = c.ordinal();
+                    place[k][0] = clampFloat(Double.parseDouble(v[0]), HOME[k][0], 0.02, 0.98);
+                    place[k][1] = clampFloat(Double.parseDouble(v[1]), HOME[k][1], 0.03, 0.97);
+                    place[k][2] = clampFloat(Double.parseDouble(v[2]), HOME[k][2], 0.5, 2.5);
+                    shown[k] = v[3].equals("1");
+                    shape[k] = clampInt(Integer.parseInt(v[4]), 0, SHAPES.length - 1);
+                    icon[k] = clampInt(Integer.parseInt(v[5]), 0, ICONS.length - 1);
+                    hold[k] = v[6].equals("1");
+                    alpha[k] = clampInt(Integer.parseInt(v[7]), 10, 100);
+                    color[k] = clampInt(Integer.parseInt(v[8]), 0, COLORS.length - 1);
+                    outline[k] = clampInt(Integer.parseInt(v[9]), 0, 300);
+                    fit[k] = v[10].equals("1");
+                    if (c == Ctl.WIREBUG_A) wirebugs[0] = true;
+                    if (c == Ctl.WIREBUG_X) wirebugs[1] = true;
+                    if (c == Ctl.WIREBUG_B) wirebugs[2] = true;
+                    if (c == Ctl.PALAMUTE) palamute = true;
+                }
+            } catch (RuntimeException ignored) {
+                // A damaged stored profile leaves that part of the current layout unchanged.
+            }
+        }
+        if (!wirebugs[0]) resetControl(Ctl.WIREBUG_A);
+        if (!wirebugs[1]) resetControl(Ctl.WIREBUG_X);
+        if (!wirebugs[2]) resetControl(Ctl.WIREBUG_B);
+        if (!palamute) resetControl(Ctl.PALAMUTE);
+        clampHudPositions();
+    }
+
+    private void resetWheels() {
+        Arrays.fill(wheelEnabled, false);
+        for (int[] mapping : wheelCombo)
+            for (int i = 0; i < WHEEL_BUTTONS; i++) mapping[i] = i + 1;
+    }
+
+    private void captureActionBar() {
+        activeActionBar = clampInt(activeActionBar, 0, ACTION_BARS - 1);
+        actionBarLayout[activeActionBar] = actionBarSnapshot();
+        System.arraycopy(combo, 0, actionBarCombo[activeActionBar], 0, COMBOS);
+    }
+
+    void useActionBar(int slot) {
+        if (slot < 0 || slot >= ACTION_BARS) throw new IllegalArgumentException("action bar slot");
+        if (slot == activeActionBar) return;
+        captureActionBar();
+        if (actionBarLayout[slot] == null) {
+            actionBarLayout[slot] = actionBarLayout[0];
+            if (actionBarLayout[slot] == null) actionBarLayout[slot] = actionBarSnapshot();
+            Arrays.fill(actionBarCombo[slot], 0);
+        }
+        activeActionBar = slot;
+        applyActionBarLayout(actionBarLayout[slot]);
+        System.arraycopy(actionBarCombo[slot], 0, combo, 0, COMBOS);
+        imageVersion++;
+        save();
     }
 
     void save() {
@@ -311,12 +469,14 @@ final class Controls {
         e.putBoolean("tactil", touchOn).putInt("opacidad", opacity).putInt("tamano", size).putInt("vibracion", vibration)
                 .putBoolean("deslizar", slide).putInt("zona_tactil", touchDeadzone).putBoolean("toque_stick", stickPress)
                 .putInt("zona_mando", padDeadzone).putInt("gatillo", trigger).putInt("stick_derecho", rightAxes)
-                .putBoolean("camera_swipe", cameraSwipe).putBoolean("button_camera_swipe", buttonCameraSwipe)
+                .putBoolean("camera_swipe", cameraSwipe)
+                .putBoolean("button_camera_swipe", buttonCameraSwipe)
                 .putInt("swipe_speed", swipeSpeed)
-                .putBoolean("item_bar_touch", itemBarTouch).putBoolean("auto_zr", autoZr)
+                .putBoolean("auto_zr", autoZr)
                 .putBoolean("grid", grid)
                 .putBoolean("floating_left_stick", floatingLeftStick)
                 .putBoolean("android_back_settings", androidBackOpensSettings)
+                .putBoolean("hide_on_pad", hideOnPad)
                 .putString("disposicion", layout.toString()).putInt("layout_version", 3);
         for (int i = 0; i < COMBOS; i++)
             e.putLong("combo" + i, combo[i]).putLong("combo_mando" + i, comboPad[i]).putInt("combo_key" + i, comboKey[i]);
@@ -326,6 +486,14 @@ final class Controls {
             else e.putString("label_" + c.name(), l);
         }
         for (int i = 0; i < BUTTONS.length; i++) e.putInt("map_key" + i, mapKey[i]);
+        captureActionBar();
+        e.putInt("action_bar_active", activeActionBar);
+        for (int i = 0; i < ACTION_BARS; i++) {
+            if (actionBarLayout[i] == null) e.remove("action_bar_layout_" + i);
+            else e.putString("action_bar_layout_" + i, actionBarLayout[i]);
+            for (int k = 0; k < COMBOS; k++)
+                e.putLong("action_bar_combo_" + i + "_" + k, actionBarCombo[i][k]);
+        }
         return e;
     }
 
@@ -353,12 +521,14 @@ final class Controls {
 
     // Everything about the touch controls: what shows, where, how it looks, the combos and their controller buttons
     org.json.JSONObject toJson() throws org.json.JSONException {
+        captureActionBar();
         org.json.JSONObject o = new org.json.JSONObject();
         o.put("format", "mhrise-touch-layout").put("version", 1);
         o.put("opacity", opacity).put("size", size).put("slide", slide).put("stickPress", stickPress)
-                .put("cameraSwipe", cameraSwipe).put("buttonCameraSwipe", buttonCameraSwipe)
+                .put("cameraSwipe", cameraSwipe)
+                .put("buttonCameraSwipe", buttonCameraSwipe)
                 .put("swipeSpeed", swipeSpeed).put("touchDeadzone", touchDeadzone)
-                .put("itemBarTouch", itemBarTouch).put("autoZr", autoZr)
+                .put("autoZr", autoZr)
                 .put("floatingLeftStick", floatingLeftStick);
         org.json.JSONObject controls = new org.json.JSONObject();
         for (Ctl c : Ctl.values()) {
@@ -373,6 +543,17 @@ final class Controls {
             controls.put(c.name(), e);
         }
         o.put("controls", controls);
+        o.put("activeActionBar", activeActionBar);
+        org.json.JSONArray bars = new org.json.JSONArray();
+        for (int i = 0; i < ACTION_BARS; i++) {
+            org.json.JSONArray buttons = new org.json.JSONArray();
+            for (int k = 0; k < COMBOS; k++) buttons.put(actionBarCombo[i][k]);
+            org.json.JSONObject bar = new org.json.JSONObject();
+            if (actionBarLayout[i] != null) bar.put("layout", actionBarLayout[i]);
+            bar.put("buttons", buttons);
+            bars.put(bar);
+        }
+        o.put("actionBars", bars);
         return o;
     }
 
@@ -396,7 +577,6 @@ final class Controls {
         buttonCameraSwipe = o.optBoolean("buttonCameraSwipe", buttonCameraSwipe);
         swipeSpeed = clampInt(o.optInt("swipeSpeed", swipeSpeed), 25, 300);
         touchDeadzone = clampInt(o.optInt("touchDeadzone", touchDeadzone), 0, 50);
-        itemBarTouch = o.optBoolean("itemBarTouch", itemBarTouch);
         autoZr = o.optBoolean("autoZr", autoZr);
         floatingLeftStick = o.optBoolean("floatingLeftStick", floatingLeftStick);
         org.json.JSONObject controls = o.getJSONObject("controls");
@@ -405,9 +585,9 @@ final class Controls {
             if (e == null && c == Ctl.HUD_SCROLL) e = controls.optJSONObject("HUD_QUEST");
             if (e == null) continue;
             int k = c.ordinal();
-            place[k][0] = (float) Math.max(0.02, Math.min(0.98, e.optDouble("x", place[k][0])));
-            place[k][1] = (float) Math.max(0.03, Math.min(0.97, e.optDouble("y", place[k][1])));
-            place[k][2] = (float) Math.max(0.5, Math.min(2.5, e.optDouble("scale", place[k][2])));
+            place[k][0] = clampFloat(e.optDouble("x", place[k][0]), HOME[k][0], 0.02, 0.98);
+            place[k][1] = clampFloat(e.optDouble("y", place[k][1]), HOME[k][1], 0.03, 0.97);
+            place[k][2] = clampFloat(e.optDouble("scale", place[k][2]), HOME[k][2], 0.5, 2.5);
             shown[k] = e.optBoolean("shown", shown[k]);
             shape[k] = clampInt(e.optInt("shape", 0), 0, SHAPES.length - 1);
             icon[k] = clampInt(e.optInt("icon", 0), 0, ICONS.length - 1);
@@ -423,10 +603,46 @@ final class Controls {
                 comboKey[c.comboIndex()] = e.optInt("key", 0);
             }
         }
+        readActionBars(o);
         clampHudPositions();
     }
 
+    private void readActionBars(org.json.JSONObject o) throws org.json.JSONException {
+        resetWheels();
+        Arrays.fill(actionBarLayout, null);
+        for (long[] values : actionBarCombo) Arrays.fill(values, 0);
+        activeActionBar = clampInt(o.optInt("activeActionBar", 0), 0, ACTION_BARS - 1);
+        org.json.JSONArray bars = o.optJSONArray("actionBars");
+        if (bars == null) {
+            activeActionBar = 0;
+            captureActionBar();
+            return;
+        }
+        for (int i = 0; i < Math.min(ACTION_BARS, bars.length()); i++) {
+            org.json.JSONObject bar = bars.optJSONObject(i);
+            if (bar == null) continue;
+            String layout = bar.optString("layout", null);
+            actionBarLayout[i] = "null".equals(layout) ? null : layout;
+            org.json.JSONArray buttons = bar.optJSONArray("buttons");
+            if (buttons != null)
+                for (int k = 0; k < Math.min(COMBOS, buttons.length()); k++) actionBarCombo[i][k] = buttons.optLong(k, 0);
+        }
+        if (actionBarLayout[0] == null) {
+            actionBarLayout[0] = actionBarSnapshot();
+            System.arraycopy(combo, 0, actionBarCombo[0], 0, COMBOS);
+        }
+        if (actionBarLayout[activeActionBar] == null) activeActionBar = 0;
+        if (actionBarLayout[activeActionBar] != null) {
+            applyActionBarLayout(actionBarLayout[activeActionBar]);
+            System.arraycopy(actionBarCombo[activeActionBar], 0, combo, 0, COMBOS);
+        }
+        captureActionBar();
+    }
+
     private static int clampInt(int v, int lo, int hi) { return Math.max(lo, Math.min(hi, v)); }
+    private static float clampFloat(double value, double fallback, double lo, double hi) {
+        return (float) Math.max(lo, Math.min(hi, Double.isFinite(value) ? value : fallback));
+    }
 
     // The console buttons a touch button presses (0: a stick, the d-pad, the menu, or an empty combo)
     long buttons(Ctl c) {
@@ -439,6 +655,9 @@ final class Controls {
             case R: return R;
             case ZL: return ZL;
             case ZR: return ZR;
+            case WIREBUG_A: return ZL | A;
+            case WIREBUG_X: return ZL | X;
+            case WIREBUG_B: return ZL | B;
             case MINUS: return MINUS;
             case PLUS: return PLUS;
             case L3: return LSTICK;
@@ -451,12 +670,12 @@ final class Controls {
     // the d-pad or the menu)
     static boolean isButton(Ctl c) {
         return c != null && c != Ctl.LSTICK && c != Ctl.RSTICK && c != Ctl.DPAD && c != Ctl.MENU && c != Ctl.MOD
-                && c != Ctl.AUTO_ZR && c != Ctl.TARGET_LOCK && c != Ctl.DPAD_TOGGLE && !c.hud();
+                && c != Ctl.AUTO_ZR && c != Ctl.DPAD_TOGGLE && c != Ctl.PALAMUTE && !c.hud();
     }
 
     static boolean isStick(Ctl c) { return c == Ctl.LSTICK || c == Ctl.RSTICK; }
 
-    static boolean isCustomIcon(Ctl c, boolean hasImage) { return hasImage && isButton(c) && !c.combo(); }
+    static boolean isCustomIcon(Ctl c, boolean hasImage) { return hasImage && isButton(c); }
 
     // Whether its look was changed from the usual drawing (Edit layout: size and opacity aside)
     boolean styled(Ctl c) {

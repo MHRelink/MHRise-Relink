@@ -1,0 +1,205 @@
+package io.github.iamwilmar.mhriseport;
+
+import android.content.SharedPreferences;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.lang.reflect.Proxy;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Map;
+import sun.misc.Unsafe;
+
+// Android's SDK jar has throwing constructors; bypass them and supply only the storage used by these tests.
+public final class ControlsActionBarsTest {
+    private static final Unsafe UNSAFE;
+    static {
+        try {
+            Field field = Unsafe.class.getDeclaredField("theUnsafe");
+            field.setAccessible(true);
+            UNSAFE = (Unsafe) field.get(null);
+        } catch (ReflectiveOperationException e) { throw new AssertionError(e); }
+    }
+    private static void check(boolean ok, String message) {
+        if (!ok) throw new AssertionError(message);
+    }
+    private static <T> T allocate(Class<T> type) throws InstantiationException {
+        return type.cast(UNSAFE.allocateInstance(type));
+    }
+    private static Object call(Controls cfg, String name, Class<?>[] types, Object... args) throws Exception {
+        Method method = Controls.class.getDeclaredMethod(name, types);
+        method.setAccessible(true);
+        return method.invoke(cfg, args);
+    }
+    private static void read(Controls cfg, Json json) throws Exception {
+        call(cfg, "readActionBars", new Class<?>[] {org.json.JSONObject.class}, json);
+    }
+    private static String snapshot(Controls cfg) throws Exception {
+        return (String) call(cfg, "actionBarSnapshot", new Class<?>[0]);
+    }
+    private static SharedPreferences preferences(Map<String, Object> values) {
+        SharedPreferences.Editor editor = (SharedPreferences.Editor) Proxy.newProxyInstance(
+                ControlsActionBarsTest.class.getClassLoader(), new Class<?>[] {SharedPreferences.Editor.class}, (p, m, a) -> {
+                    if (m.getName().startsWith("put")) { values.put((String) a[0], a[1]); return p; }
+                    if (m.getName().equals("remove")) { values.remove(a[0]); return p; }
+                    if (m.getName().equals("commit")) return true;
+                    return null;
+                });
+        return (SharedPreferences) Proxy.newProxyInstance(ControlsActionBarsTest.class.getClassLoader(),
+                new Class<?>[] {SharedPreferences.class}, (p, m, a) -> {
+                    if (m.getName().equals("edit")) return editor;
+                    if (m.getName().startsWith("get")) return values.getOrDefault(a[0], a[1]);
+                    return null;
+                });
+    }
+    private static Controls controls(Map<String, Object> values) throws Exception {
+        Controls cfg = allocate(Controls.class);
+        for (Field field : Controls.class.getDeclaredFields()) {
+            if (Modifier.isStatic(field.getModifiers())) continue;
+            field.setAccessible(true);
+            String name = field.getName();
+            if (name.equals("prefs")) { field.set(cfg, preferences(values)); continue; }
+            if (name.equals("images")) { field.set(cfg, new java.io.File("D:/Temp/Codex/action-bars-test-images")); continue; }
+            if (!field.getType().isArray()) continue;
+            Object value;
+            switch (name) {
+                case "place": value = new float[Controls.Ctl.values().length][3]; break;
+                case "actionBarCombo": value = new long[Controls.ACTION_BARS][Controls.COMBOS]; break;
+                case "wheelCombo": value = new int[Controls.WHEELS][Controls.WHEEL_BUTTONS]; break;
+                default:
+                    int size = name.equals("actionBarLayout") ? Controls.ACTION_BARS
+                            : name.equals("wheelEnabled") ? Controls.WHEELS
+                            : name.equals("mapKey") ? Controls.BUTTONS.length
+                            : name.equals("combo") || name.equals("comboPad") || name.equals("comboKey") ? Controls.COMBOS
+                            : Controls.Ctl.values().length;
+                    value = java.lang.reflect.Array.newInstance(field.getType().getComponentType(), size);
+            }
+            field.set(cfg, value);
+        }
+        cfg.resetLayout();
+        call(cfg, "resetWheels", new Class<?>[0]);
+        return cfg;
+    }
+    private static final class Json extends org.json.JSONObject {
+        Map<String, Object> values;
+        @Override public int optInt(String key, int fallback) { return ((Number) values.getOrDefault(key, fallback)).intValue(); }
+        @Override public org.json.JSONArray optJSONArray(String key) { return (org.json.JSONArray) values.get(key); }
+        @Override public String optString(String key, String fallback) { return (String) values.getOrDefault(key, fallback); }
+    }
+    private static final class Array extends org.json.JSONArray {
+        Object[] values;
+        @Override public int length() { return values.length; }
+        @Override public org.json.JSONObject optJSONObject(int i) { return (org.json.JSONObject) values[i]; }
+        @Override public long optLong(int i, long fallback) { return ((Number) values[i]).longValue(); }
+    }
+    private static Json json(Object... entries) throws Exception {
+        Json object = allocate(Json.class);
+        object.values = new HashMap<>();
+        for (int i = 0; i < entries.length; i += 2) object.values.put((String) entries[i], entries[i + 1]);
+        return object;
+    }
+    private static Array array(Object... entries) throws Exception {
+        Array array = allocate(Array.class);
+        array.values = entries;
+        return array;
+    }
+
+    public static void main(String[] args) throws Exception {
+        Map<String, Object> values = new HashMap<>();
+        Controls cfg = controls(values);
+        boolean targetLockRemoved = false;
+        try { Controls.Ctl.valueOf("TARGET_LOCK"); }
+        catch (IllegalArgumentException expected) { targetLockRemoved = true; }
+        check(targetLockRemoved && cfg.shown[Controls.Ctl.MOD.ordinal()]
+                        && Controls.shownByDefault(Controls.Ctl.MOD),
+                "lock touch control is removed while MOD and camera swipe remain");
+        int a = Controls.Ctl.A.ordinal(), combo1 = Controls.Ctl.COMBO1.ordinal();
+        int wirebugA = Controls.Ctl.WIREBUG_A.ordinal(), wirebugX = Controls.Ctl.WIREBUG_X.ordinal(),
+                wirebugB = Controls.Ctl.WIREBUG_B.ordinal();
+        check(cfg.buttons(Controls.Ctl.WIREBUG_A) == (Controls.ZL | Controls.A) &&
+                cfg.buttons(Controls.Ctl.WIREBUG_X) == (Controls.ZL | Controls.X) &&
+                cfg.buttons(Controls.Ctl.WIREBUG_B) == (Controls.ZL | Controls.B),
+                "wirebug buttons send ZL+A, ZL+X and ZL+B");
+        cfg.combo[0] = Controls.A | Controls.X;
+        cfg.label[combo1] = "Counter";
+        cfg.comboPad[0] = Controls.L | Controls.R;
+        cfg.comboKey[0] = 99;
+        cfg.label[a] = "基础;标签:中文";
+        cfg.place[a][0] = .7f;
+        cfg.wheelEnabled[0] = true;
+        cfg.wheelCombo[0][0] = 8;
+        call(cfg, "loadActionBars", new Class<?>[0]);
+        check(cfg.activeActionBar == 0 && cfg.actionBarCombo[0][0] == (Controls.A | Controls.X), "legacy settings migrate into base bar");
+        cfg.useActionBar(13);
+        check(cfg.combo[0] == 0, "new bar starts with empty combos");
+        check("Counter".equals(cfg.comboName(0)), "new bar copies the base layout combo name");
+        cfg.combo[0] = Controls.B;
+        cfg.label[combo1] = "回避;派生:中文";
+        cfg.label[a] = "第十三栏";
+        cfg.place[a][0] = .4f;
+        cfg.place[wirebugA][0] = .77f;
+        cfg.place[wirebugX][1] = .41f;
+        cfg.wheelEnabled[0] = false;
+        cfg.wheelCombo[0][0] = 3;
+        check(cfg.comboPad[0] == (Controls.L | Controls.R) && cfg.comboKey[0] == 99, "physical bindings stay global");
+        check(Arrays.equals(cfg.padCombos(), new long[] {Controls.L | Controls.R, Controls.B}), "physical bindings trigger active bar combo");
+        cfg.useActionBar(0);
+        check(cfg.combo[0] == (Controls.A | Controls.X) && cfg.place[a][0] == .7f && "基础;标签:中文".equals(cfg.label[a]), "base bar restores layout, combo and label");
+        check("Counter".equals(cfg.comboName(0)), "base bar retains its own combo name");
+        check(cfg.place[wirebugA][0] == Controls.HOME[wirebugA][0] &&
+                cfg.place[wirebugX][1] == Controls.HOME[wirebugX][1] &&
+                cfg.place[wirebugB][1] == Controls.HOME[wirebugB][1], "base bar has its own wirebug button layout");
+        check(cfg.wheelEnabled[0] && cfg.wheelCombo[0][0] == 8, "base wheel settings restored");
+        cfg.useActionBar(13);
+        check(cfg.place[wirebugA][0] == .77f && cfg.place[wirebugX][1] == .41f, "other bar restores its wirebug button layout");
+        check("回避;派生:中文".equals(cfg.comboName(0)), "other bar restores its own combo name");
+        cfg.saveNow();
+        Controls loaded = controls(values);
+        call(loaded, "load", new Class<?>[0]);
+        check(loaded.activeActionBar == 13 && loaded.combo[0] == Controls.B && loaded.place[a][0] == .4f && "第十三栏".equals(loaded.label[a]), "active bar survives preference reload");
+        check("回避;派生:中文".equals(loaded.comboName(0)), "active bar combo name survives preference reload");
+        loaded.useActionBar(0);
+        check(loaded.combo[0] == (Controls.A | Controls.X) && "基础;标签:中文".equals(loaded.label[a]), "inactive bar survives preference reload");
+        check("Counter".equals(loaded.comboName(0)), "inactive bar combo name survives preference reload");
+
+        loaded.wheelEnabled[1] = true;
+        loaded.wheelCombo[1][0] = 8;
+        read(loaded, json());
+        check(loaded.activeActionBar == 0 && loaded.actionBarLayout[13] == null, "old JSON discards previous bars");
+        for (int wheel = 0; wheel < Controls.WHEELS; wheel++) {
+            check(!loaded.wheelEnabled[wheel], "old JSON cannot retain previous wheel switch");
+            check(Arrays.equals(loaded.wheelCombo[wheel], new int[] {1, 2, 3, 4}), "old JSON starts with default wheel mappings");
+        }
+        String stored = snapshot(cfg);
+        read(loaded, json("activeActionBar", 1, "actionBars", array(
+                json("layout", snapshot(loaded), "buttons", array(Controls.X)),
+                json("layout", stored, "buttons", array(Controls.B)))));
+        check(loaded.activeActionBar == 1 && loaded.combo[0] == Controls.B && "第十三栏".equals(loaded.label[a]), "JSON bar payload restores active data");
+        check("回避;派生:中文".equals(loaded.comboName(0)), "JSON bar payload restores its combo name");
+        read(loaded, json("activeActionBar", 13, "actionBars", array()));
+        check(loaded.activeActionBar == 0 && loaded.actionBarLayout[0] != null && loaded.combo[0] == Controls.B, "missing base and active snapshots preserve imported controls in base");
+
+        call(loaded, "applyActionBarLayout", new Class<?>[] {String.class},
+                "A:NaN,Infinity,-Infinity,1,0,0,0,100,0,100,0;@wheels:1,0,0;@wheel0:9,-1,8,0;");
+        check(Float.isFinite(loaded.place[a][0]) && Float.isFinite(loaded.place[a][1]) && Float.isFinite(loaded.place[a][2]), "nonfinite snapshot coordinates fall back");
+        check(Arrays.equals(loaded.wheelCombo[0], new int[] {0, 0, 8, 0}), "invalid imported slots are rejected rather than remapped");
+        check(loaded.label[a] == null, "missing labels do not bleed across bars");
+        check("Combo 1".equals(loaded.comboName(0)), "missing combo names return to the default number");
+        boolean rejected = false;
+        try { loaded.useActionBar(14); } catch (IllegalArgumentException expected) { rejected = true; }
+        check(rejected, "bar index is checked");
+        call(loaded, "applyActionBarLayout", new Class<?>[] {String.class},
+                "A:0.7,0.46,1,1,0,0,0,100,0,100,0;");
+        call(loaded, "applyActionBarLayout", new Class<?>[] {String.class},
+                "TARGET_LOCK:0.72,0.23,0.8,1,0,0,0,100,0,100,0;A:0.7,0.46,1,1,0,0,0,100,0,100,0;");
+        check(loaded.place[a][0] == .7f, "legacy lock layout entries are skipped without shifting other controls");
+        call(loaded, "applyActionBarLayout", new Class<?>[] {String.class},
+                "A:0.7,0.46,1,1,0,0,0,100,0,100,0;");
+        check(loaded.place[wirebugA][0] == Controls.HOME[wirebugA][0] &&
+                loaded.place[wirebugX][1] == Controls.HOME[wirebugX][1] &&
+                loaded.place[wirebugB][0] == Controls.HOME[wirebugB][0] &&
+                loaded.place[wirebugB][1] == Controls.HOME[wirebugB][1],
+                "old saved bars initialize newly added wirebug controls");
+        System.out.println("Controls action-bar persistence tests passed.");
+    }
+}

@@ -1,0 +1,38 @@
+package io.github.iamwilmar.mhriseport;
+
+public final class RiseHudEditorTest {
+    private static void check(boolean condition, String message) {
+        if (!condition) throw new AssertionError(message);
+    }
+
+    private static void close(float expected, float actual, String message) {
+        if (Math.abs(expected - actual) > 0.001f) throw new AssertionError(message + ": " + actual);
+    }
+
+    public static void main(String[] args) {
+        check(RiseHudEditor.PART_COUNT == 6, "all six game HUD handles belong to the editor module");
+        float left = 320, top = 0, right = 2880, bottom = 1440;
+        for (int i = 0; i < RiseHudEditor.PART_COUNT; i++) {
+            Controls.Ctl part = RiseHudEditor.part(i);
+            close(left + RiseHudEditor.homeX(part) * (right - left),
+                    RiseHudEditor.screenX(part, RiseHudEditor.homeX(part), left, right), "HUD home X uses game viewport");
+            close(top + RiseHudEditor.homeY(part) * (bottom - top),
+                    RiseHudEditor.screenY(part, RiseHudEditor.homeY(part), top, bottom), "HUD home Y uses game viewport");
+            float[] position = {0, 0, 1};
+            RiseHudEditor.move(part, left + .75f * (right - left), top + .25f * (bottom - top),
+                    left, top, right, bottom, position);
+            close(.75f, position[0], "drag converts viewport X");
+            close(.25f, position[1], "drag converts viewport Y");
+            check(RiseHudEditor.width(part) > 0 && RiseHudEditor.height(part) > 0,
+                    "each handle has its own hit-box size");
+        }
+        float[] clamped = {0, 0, 1};
+        RiseHudEditor.move(Controls.Ctl.HUD_ITEMS, -100, 2000, left, top, right, bottom, clamped);
+        close(RiseItemBarLayout.WIDTH / 2, clamped[0], "item handle stays inside viewport left edge");
+        close(1 - RiseItemBarLayout.HEIGHT / 2, clamped[1], "item handle stays inside viewport bottom edge");
+        RiseHudEditor.move(Controls.Ctl.HUD_MAP, 1, 1, 4, 4, 4, 4, clamped);
+        close(RiseMapLayout.HOME_X, clamped[0], "invalid viewport restores the map handle position");
+        close(RiseMapLayout.HOME_Y, clamped[1], "invalid viewport restores the map handle position");
+        System.out.println("RiseHudEditor tests passed.");
+    }
+}

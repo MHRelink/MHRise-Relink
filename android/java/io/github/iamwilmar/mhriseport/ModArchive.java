@@ -16,7 +16,13 @@ final class ModArchive {
     }
 
     static Map<String, File> unpack(File path, File staging) throws IOException {
+        return unpack(path, staging, Long.MAX_VALUE);
+    }
+
+    static Map<String, File> unpack(File path, File staging, long maxBytes) throws IOException {
+        if (maxBytes < 0) throw new IOException("Archive exceeds import size limit");
         Map<String, File> files = new LinkedHashMap<>();
+        long total = 0;
         long a = Archive.readNew();
         try {
             Archive.readSupportFormatZip(a);
@@ -60,6 +66,8 @@ final class ModArchive {
                         int n = buf.position();
                         if (n == 0)
                             break;
+                        if (n > maxBytes - total) throw new IOException("Archive exceeds import size limit");
+                        total += n;
                         buf.flip();
                         buf.get(bytes, 0, n);
                         out.write(bytes, 0, n);
@@ -74,6 +82,30 @@ final class ModArchive {
         if (files.isEmpty())
             throw new IOException("Empty or unsupported mod archive");
         return files;
+    }
+
+    static void zstd(File path, File out) throws IOException {
+        long a = Archive.readNew();
+        try (OutputStream o = new FileOutputStream(out)) {
+            Archive.readSupportFormatRaw(a);
+            open(a, path);
+            if (Archive.readNextHeader(a) == 0)
+                throw new EOFException("Empty Zstandard frame");
+            ByteBuffer buf = ByteBuffer.allocateDirect(65536);
+            byte[] bytes = new byte[buf.capacity()];
+            while (true) {
+                buf.clear();
+                Archive.readData(a, buf);
+                int n = buf.position();
+                if (n == 0)
+                    break;
+                buf.flip();
+                buf.get(bytes, 0, n);
+                o.write(bytes, 0, n);
+            }
+        } finally {
+            Archive.free(a);
+        }
     }
 
     static byte[] zstdPrefix(File path, int count) throws IOException {

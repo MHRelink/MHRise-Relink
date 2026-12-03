@@ -15,16 +15,18 @@ try {
     function Check([string]$what) { if ($LASTEXITCODE -ne 0) { throw "$what failed ($LASTEXITCODE)" } }
     $src = "$root/android/java/io/github/iamwilmar/mhriseport"
     $jar = "$Sdk/platforms/android-33/android.jar"
-    $classes = @('Controls', 'RiseItemBarTouch', 'RiseItemPouchTouch', 'RiseAutoZr', 'RiseTargetLock', 'RiseMenuPointerTouch', 'RiseButtonCameraSwipe', 'RiseButtonPulse',
+    $classes = @('Controls', 'RiseGameState', 'RisePalamuteRide', 'RiseRadialTouch', 'RiseDshGesture', 'RiseItemPouchTouch', 'RiseAutoZr', 'RiseTouchWheel', 'RiseMenuPointerTouch', 'RiseButtonCameraSwipe', 'RiseButtonPulse',
         'RiseFloatingStick', 'RiseDpadToggle', 'RiseMapLayout', 'RiseItemBarLayout', 'RiseWirebugLayout',
-        'RiseWeaponScrollLayout', 'RiseRadialLayout', 'RiseShortcutLayout', 'RiseThermalBoost', 'RiseTouchOutput', 'LayoutFiles') |
+        'RiseWeaponScrollLayout', 'RiseRadialLayout', 'RiseShortcutLayout', 'RiseHudEditor', 'RiseThermalBoost', 'RiseTouchOutput', 'LayoutFiles') |
         ForEach-Object { "$src/$_.java" }
-    & "$Jdk/bin/javac.exe" -encoding UTF-8 -cp $jar -d "$Out/java" @classes "$PSScriptRoot/RiseItemBarTouchTest.java" "$PSScriptRoot/RiseTouchModulesTest.java"
+    & "$Jdk/bin/javac.exe" -encoding UTF-8 -cp $jar -d "$Out/java" @classes "$PSScriptRoot/RiseDshGestureTest.java" "$PSScriptRoot/RiseTouchModulesTest.java" "$PSScriptRoot/ControlsActionBarsTest.java" "$PSScriptRoot/RisePalamuteRideTest.java" "$PSScriptRoot/RiseRadialTouchTest.java" "$PSScriptRoot/RiseHudEditorTest.java"
     Check 'Java compile'
-    foreach ($test in @('RiseItemBarTouchTest', 'RiseTouchModulesTest')) {
+    foreach ($test in @('RiseDshGestureTest', 'RiseTouchModulesTest', 'ControlsActionBarsTest', 'RisePalamuteRideTest', 'RiseRadialTouchTest', 'RiseHudEditorTest')) {
         & "$Jdk/bin/java.exe" -cp "$Out/java;$jar" "io.github.iamwilmar.mhriseport.$test"
         Check $test
     }
+    & python "$PSScriptRoot/rise_weapon_scroll_layout_test.py"
+    Check 'HUD layout and radial dispatch tests'
     & cl.exe /nologo /std:c++20 /EHsc /I "$root/runtime/src" "$PSScriptRoot/back_key_policy_test.cpp" "/Fo$Out/" "/Fe$Out/back_key_policy_test.exe"
     Check 'Back key policy compile'
     & "$Out/back_key_policy_test.exe"; Check 'Back key policy test'
@@ -45,6 +47,14 @@ try {
     $objects = Get-ChildItem "$Out/lua/*.obj" | ForEach-Object { $_.FullName }
     & lib.exe /nologo "/OUT:$Out/lua-host.lib" @objects
     Check 'Host Lua library'
+    & cl.exe /nologo /O2 /D_CRT_SECURE_NO_WARNINGS /I $lua "$lua/lua.c" "$Out/lua-host.lib" "/Fo$Out/" "/Fe$Out/lua.exe"
+    Check 'Host Lua interpreter'
+    & "$Out/lua.exe" "$PSScriptRoot/rise_radial_touch_test.lua" "$root/runtime/src/loader/rise_radial_touch.lua.h"
+    Check 'Radial geometry tests'
+    & cl.exe /nologo /std:c++20 /EHsc /I "$root/runtime/src" /I $lua "$PSScriptRoot/rise_palamute_ride_test.cpp" "$root/runtime/src/loader/rise_palamute_ride.cpp" "$Out/lua-host.lib" "/Fo$Out/" "/Fe$Out/rise_palamute_ride_test.exe"
+    Check 'Palamute action tests compile'
+    & "$Out/rise_palamute_ride_test.exe"
+    Check 'Palamute action tests'
     & cl.exe /nologo /std:c++20 /EHsc /I "$root/runtime/src" /I $lua "$PSScriptRoot/rise_touch_test.cpp" "$Out/lua-host.lib" "/Fo$Out/" "/Fe$Out/rise_touch_test.exe"
     Check 'Built-in touch tests compile'
     & "$Out/rise_touch_test.exe"; Check 'Built-in touch tests'

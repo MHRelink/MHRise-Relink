@@ -7,6 +7,7 @@ This project is licensed under GPL-3.0-or-later. It uses or includes the followi
 | [Eden](https://git.eden-emu.dev/eden-emu/eden) | Shader recompiler (`src/shader_recompiler`, `src/common`) at commit 060026dc, kept with this project's changes in `runtime/eden` (see its README and LICENSE.txt) | GPL-3.0-or-later |
 | [lsfg-vk](https://github.com/PancakeTAS/lsfg-vk) (via Eden) | Frame-generation integration in `runtime/src/nnsdk/nvn/lsfg/` (loads the user's own `Lossless.dll`; no Lossless Scaling code or shaders are included) | GPL-3.0-or-later |
 | [AMD FidelityFX Super Resolution 1](https://github.com/GPUOpen-Effects/FidelityFX-FSR) | Upscaling shaders (`runtime/src/nnsdk/nvn/shaders/`, compiled into `spirv.h`) | MIT, Copyright (c) 2021 Advanced Micro Devices, Inc. |
+| [Winlator Ludashi Plus](https://github.com/Strikebull12/winlator_ludashi_plus) | Picture filter presets adapted in `runtime/src/nnsdk/nvn/shaders/filters.comp` | MIT, Copyright (c) 2023 BrunoSX; license in `android/assets/licenses/winlator-filter.txt` |
 | [SPIRV-Tools](https://github.com/KhronosGroup/SPIRV-Tools) | SPIR-V optimizer, built from the copy shipped in the Android NDK | Apache-2.0 (see `runtime/recompiler/LICENSE.SPIRV-Tools`) |
 | [sirit v1.0.5](https://github.com/eden-emulator/sirit/tree/v1.0.5) | SPIR-V emitter used by the shader recompiler | Its source files carry BSD-3-Clause notices. The fork also ships [LICENSE](https://github.com/eden-emulator/sirit/blob/v1.0.5/LICENSE) and [LICENSE.txt](https://github.com/eden-emulator/sirit/blob/v1.0.5/LICENSE.txt). |
 | [SPIRV-Headers](https://github.com/KhronosGroup/SPIRV-Headers) | SPIR-V grammar headers | MIT-style (Khronos) |
@@ -14,6 +15,7 @@ This project is licensed under GPL-3.0-or-later. It uses or includes the followi
 | [Boost](https://www.boost.org/) (headers) | Used by Eden's shader recompiler | BSL-1.0 |
 | Android NDK `native_app_glue` | NativeActivity glue | Apache-2.0 |
 | [yun-wulian/mhrise-recomp](https://github.com/yun-wulian/mhrise-recomp) | The Lua runtime for mods, PC mod import, the Chinese menus and the NVN/Vulkan resource fixes (merged with its commit history) | GPL-3.0-or-later |
+| DSH source archive (mhrise-recomp-DSH-源码.zip, supplied by the user) | Touch gesture behavior, custom action bars and action wheels adapted into the Android controls; its left-stick edge-running implementation is not included | GPL-3.0 (the supplied archive's LICENSE) |
 | [Lua](https://www.lua.org/license.html) 5.4.9 | Script runtime for mods | MIT |
 | [Dear ImGui](https://github.com/ocornut/imgui) | MOD UI and HUD | MIT |
 | [FreeType](https://freetype.org/license.html) 2.13.3 | Font rendering for the MOD UI | FreeType Project License (FTL) |

@@ -31,6 +31,12 @@ struct QueueState {
     // NVN stage bits (BindProgram) whose bound program has a stage still translating in the background
     // (translate_or_queue): draws wait until it's ready.
     uint32_t pending_stages = 0;
+    struct PendingShader {
+        ProgramStage* stage;
+        uint64_t generation;
+        uint32_t bits;
+    };
+    std::vector<PendingShader> pending_shaders;
     BlendState blend[8]{};
     ColorState color{};
     ChannelMaskState masks{0xFFFFFFFF};

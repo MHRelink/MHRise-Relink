@@ -230,6 +230,28 @@ void test_spirv(const std::string& dir) {
         CHECK(c.find(kb, got) && same(b, got) && c.stats().loaded == 2);
     }
     {
+        // Payloads are checked on demand: repair one bad record without dropping other cached shaders.
+        corrupt_byte(path, 64);
+        sc::Cache c;
+        c.open(path, 0x1234);
+        CHECK(c.wait_loaded(2000ms));
+        nvnshader::Translated got;
+        CHECK(!c.find(ka, got));
+        CHECK(c.find(kb, got) && same(b, got));
+        c.insert(ka, a);
+        c.wait_idle();
+        CHECK(c.find(ka, got) && same(a, got));
+    }
+    {
+        sc::Cache c;
+        c.open(path, 0x1234);
+        CHECK(c.wait_loaded(2000ms));
+        nvnshader::Translated got;
+        CHECK(c.find(ka, got) && same(a, got));
+        CHECK(c.find(kb, got) && same(b, got));
+        CHECK(c.stats().loaded == 2);
+    }
+    {
         sc::Cache c;  // otro traductor: se vacía
         c.open(path, 0x9999);
         CHECK(c.wait_loaded(2000ms));

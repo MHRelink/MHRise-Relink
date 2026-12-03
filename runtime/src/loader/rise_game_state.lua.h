@@ -50,7 +50,9 @@ return function()
     if gui:call('IsPlayerAllInputDisable()') or gui:call('isMenuFullOpen()') then return 1 end
     if open_menu(gui) then return 1 end
     if not hunter:call('isInput()') then return 0 end
-    if hunter:call('isWeaponOn()') then return gui:call('isOpenHud()') and 2 or 0 end
-    return gui:call('isOpenHud()') and 6 or 4
+    local game = sdk.get_managed_singleton('snow.SnowGameManager')
+    local village = call(game, 'getStatus()') == 1 and 32 or 0
+    if hunter:call('isWeaponOn()') then return (gui:call('isOpenHud()') and 2 or 0) | village end
+    return (gui:call('isOpenHud()') and 6 or 4) | village
 end
 )lua"

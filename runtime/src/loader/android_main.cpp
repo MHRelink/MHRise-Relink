@@ -745,6 +745,8 @@ void on_cmd(android_app* app, int32_t cmd) {
         g_window_state.window = app->window;
         if (!g_cfg.native_window) {  // la primera: arranca el juego
             g_cfg.native_window = app->window;
+            g_cfg.window_width = ANativeWindow_getWidth(app->window);
+            g_cfg.window_height = ANativeWindow_getHeight(app->window);
             g_window_state.serial = g_window_state.done = 1;
             pthread_t thread;
             pthread_create(&thread, nullptr, game_main, nullptr);
@@ -783,6 +785,7 @@ void on_cmd(android_app* app, int32_t cmd) {
 // ---- los controles táctiles y el menú de controles (android/java: GameActivity, TouchPad, SettingsMenu) ----------
 #ifdef MHRISE_LUA_DEBUG
 #include "loader/rise_touch.h"
+#include "loader/rise_palamute_ride.h"
 #include "loader/rise_hud_layout.h"
 #include "loader/rise_menu_pointer.h"
 #endif
@@ -831,15 +834,26 @@ extern "C" JNIEXPORT jint JNICALL Java_io_github_iamwilmar_mhriseport_GameActivi
     return 1;
 #endif
 }
-extern "C" JNIEXPORT void JNICALL Java_io_github_iamwilmar_mhriseport_GameActivity_nativeTargetLock(JNIEnv*, jclass, jint action) {
-#ifdef MHRISE_LUA_DEBUG
-    rise_touch::target(action);
-#endif
-}
-
 extern "C" JNIEXPORT void JNICALL Java_io_github_iamwilmar_mhriseport_GameActivity_nativeHudPosition(JNIEnv*, jclass, jint part, jfloat x, jfloat y) {
 #ifdef MHRISE_LUA_DEBUG
     rise_hud_layout::position(part, x, y);
+#endif
+}
+extern "C" JNIEXPORT jboolean JNICALL Java_io_github_iamwilmar_mhriseport_GameActivity_nativeRadialGeometry(
+    JNIEnv* env, jclass, jfloatArray out) {
+#ifdef MHRISE_LUA_DEBUG
+    float geometry[5];
+    if (out && env->GetArrayLength(out) >= 5 && rise_touch::radial_geometry(geometry)) {
+        env->SetFloatArrayRegion(out, 0, 5, geometry);
+        return JNI_TRUE;
+    }
+#endif
+    return JNI_FALSE;
+}
+extern "C" JNIEXPORT void JNICALL Java_io_github_iamwilmar_mhriseport_GameActivity_nativePalamuteRide(
+    JNIEnv*, jclass, jboolean request) {
+#ifdef MHRISE_LUA_DEBUG
+    rise_palamute_ride::request(request);
 #endif
 }
 

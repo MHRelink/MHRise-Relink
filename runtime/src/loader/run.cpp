@@ -1,4 +1,5 @@
 #include "loader/run.h"
+#include "loader/game_window.h"
 
 #include <dlfcn.h>
 #include <pthread.h>
@@ -138,13 +139,16 @@ int nier_run(const RunConfig& cfg) {
     const auto& routes = rutas::get();
     if (!routes.profile.empty() && routes.profile != profile->id)
         die("rutas.txt profile does not match the main build ID");
+    game_window::configure(g_main, cfg.window_width, cfg.window_height);
 #ifdef MHRISE_LUA_DEBUG
     if (const char* priv = getenv("NIER_INTERNO")) {
-        const auto scripts = std::filesystem::path(priv) / "reframework" / "autorun";
+        const auto framework = std::filesystem::path(priv) / "reframework";
+        const auto scripts = framework / "autorun";
         // The Lua runtime only starts with a script folder, so there's always one: a script mod added while the game
         // runs then loads in place (the settings menu asks for a reload) instead of waiting for the next start
         std::error_code ignored;
-        std::filesystem::create_directories(scripts, ignored);
+        for (const char* dir : {"autorun", "data", "images", "fonts", "quests/spawn/stage", "data/quests/spawn/stage"})
+            std::filesystem::create_directories(framework / dir, ignored);
         run_tdb_autorun(g_main, scripts);
     }
 #endif

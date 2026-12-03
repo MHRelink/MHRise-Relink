@@ -75,6 +75,7 @@ add_library(nnsdk SHARED
   src/nnsdk/nvn/vk.cpp
   src/nnsdk/nvn/window.cpp
   src/nnsdk/nvn/hud.cpp
+  src/nnsdk/nvn/filters.cpp
   src/nnsdk/nvn/fsr.cpp
   src/nnsdk/os.cpp
   src/nnsdk/vi.cpp
@@ -155,6 +156,7 @@ add_library(loader_core OBJECT
   src/loader/tls.cpp
   src/loader/tls_slow.S
   src/loader/probe.cpp
+  src/loader/game_window.cpp
   src/loader/probe_slow.S
 )
 target_include_directories(loader_core PUBLIC src)
@@ -191,8 +193,8 @@ if(MHRISE_LUA_DEBUG)
   set_target_properties(rise_lua PROPERTIES POSITION_INDEPENDENT_CODE ON)
   target_include_directories(rise_lua PUBLIC "${lua54_SOURCE_DIR}/src")
   target_compile_definitions(loader_core PUBLIC MHRISE_LUA_DEBUG)
-  target_sources(loader_core PRIVATE src/loader/tdb_lua.cpp src/loader/lua_mod_hooks.cpp src/loader/live_read.cpp src/loader/rise_touch.cpp src/loader/rise_hud_layout.cpp src/loader/rise_menu_pointer.cpp
-    src/loader/application_lua.cpp src/loader/lua_frame_gc.cpp src/loader/lua_values.cpp src/loader/mod_ui.cpp src/loader/lua_data.cpp
+  target_sources(loader_core PRIVATE src/loader/tdb_lua.cpp src/loader/lua_mod_hooks.cpp src/loader/live_read.cpp src/loader/rise_touch.cpp src/loader/rise_palamute_ride.cpp src/loader/rise_hud_layout.cpp src/loader/rise_menu_pointer.cpp
+    src/loader/application_lua.cpp src/loader/quest_loader.cpp src/loader/lua_frame_gc.cpp src/loader/lua_values.cpp src/loader/mod_ui.cpp src/loader/lua_data.cpp
     src/loader/lua_native_hooks.cpp src/loader/lua_explorer.cpp src/loader/native_hook.cpp src/loader/native_hook.S)
   target_link_libraries(loader_core PUBLIC rise_lua rise_imgui_ui nlohmann_json::nlohmann_json log jnigraphics)  # (jnigraphics: d2d images)
 endif()

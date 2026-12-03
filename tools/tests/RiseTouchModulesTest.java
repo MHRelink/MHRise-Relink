@@ -8,7 +8,7 @@ public final class RiseTouchModulesTest {
         if (!ok) throw new AssertionError(message);
     }
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         RiseAutoZr run = new RiseAutoZr();
         equal(0, run.buttons(false, true, true, 1, 0, 0), "disabled");
         equal(0, run.buttons(true, false, true, 1, 0, 0), "weapon/menu gate");
@@ -19,9 +19,52 @@ public final class RiseTouchModulesTest {
         equal(0, run.buttons(true, true, true, .15f, 0, 0), "stop moving");
         equal(0, run.buttons(true, true, true, 1, 0, Controls.Y), "item/sheathing interrupts");
         equal(Controls.ZR, run.buttons(true, true, true, 1, 0, 0), "resume");
+        equal(0, run.buttons(true, false, true, 1, 0, 0), "drawing weapon releases active auto ZR with stick held");
+        equal(0, run.buttons(true, false, true, 1, 0, 0), "drawn weapon keeps auto ZR off");
+        equal(0, run.buttons(true, true, true, .25f, 0, 0), "sheathing requires engage threshold again");
+        equal(Controls.ZR, run.buttons(true, true, true, .35f, 0, 0), "sheathed weapon can resume auto ZR");
         run.reset();
         equal(0, run.buttons(true, true, true, .25f, 0, 0), "release resets hysteresis");
 
+        equal(-1, RiseTouchWheel.branch(.44f, 0, 1), "wheel keeps a small center dead zone");
+        equal(0, RiseTouchWheel.branch(0, -.46f, 1), "wheel up short drag");
+        equal(1, RiseTouchWheel.branch(.46f, 0, 1), "wheel right short drag");
+        equal(2, RiseTouchWheel.branch(0, .46f, 1), "wheel down short drag");
+        equal(3, RiseTouchWheel.branch(-.46f, 0, 1), "wheel left short drag");
+        equal(-1, RiseTouchWheel.branch(0, 0, 10), "wheel center does not select");
+        equal(-1, RiseTouchWheel.branch(Float.NaN, 20, 10), "invalid wheel point does not select");
+        equal(-1, RiseTouchWheel.branch(20, 0, 0), "invalid wheel size does not select");
+        equal(0, RiseTouchWheel.tapBranch(0, -1.3f, 1), "tap hits the visible up branch ring");
+        equal(1, RiseTouchWheel.tapBranch(1.3f, 0, 1), "tap hits the visible right branch ring");
+        equal(2, RiseTouchWheel.tapBranch(0, 1.3f, 1), "tap hits the visible down branch ring");
+        equal(3, RiseTouchWheel.tapBranch(-1.3f, 0, 1), "tap hits the visible left branch ring");
+        equal(-1, RiseTouchWheel.tapBranch(0, -.6f, 1), "tap outside branch ring is ignored");
+        equal(-1, RiseTouchWheel.tapBranch(0, -2, 1), "tap outside expanded ring is ignored");
+        check(RiseTouchWheel.expansion(100, 100) == 0 &&
+                Math.abs(RiseTouchWheel.expansion(185, 100) - .75f) < .001f &&
+                RiseTouchWheel.expansion(270, 100) == 1, "wheel branches ease out over 170 ms");
+        long[] wheelCombos = {Controls.A, Controls.B, Controls.X, Controls.Y, Controls.L, Controls.R, Controls.ZL, Controls.ZR};
+        int[] wheelMap = {1, 4, 8, 9};
+        equal(Controls.A, RiseTouchWheel.button(wheelMap, 0, wheelCombos), "wheel maps to first combo");
+        equal(Controls.Y, RiseTouchWheel.button(wheelMap, 1, wheelCombos), "wheel maps to fourth combo");
+        equal(Controls.ZR, RiseTouchWheel.button(wheelMap, 2, wheelCombos), "wheel maps to eighth combo");
+        wheelCombos[7] = Controls.ZR | Controls.A;
+        equal(Controls.ZR | Controls.A, RiseTouchWheel.button(new int[] {8, 0, 0, 0}, 0, wheelCombos),
+                "wheel preserves the ZR+A combo");
+        equal(Controls.ZR | Controls.A, RiseTouchWheel.commandOrPrimary(Controls.X, Controls.ZR | Controls.A, false),
+                "selected X wheel branch replaces the X primary button");
+        equal(Controls.X, RiseTouchWheel.commandOrPrimary(Controls.X, 0, false),
+                "unmapped wheel branch keeps the X primary button");
+        equal(0, RiseTouchWheel.commandOrPrimary(Controls.X, 0, true),
+                "tap-selected X wheel suppresses the primary while its finger remains down");
+        equal(0, RiseTouchWheel.button(wheelMap, 3, wheelCombos), "out-of-range wheel combo is empty");
+        equal(0, RiseTouchWheel.button(wheelMap, -1, wheelCombos), "wheel center has no combo");
+        equal(0, RiseTouchWheel.button(new int[] {0}, 0, wheelCombos), "unassigned wheel slot is empty");
+        equal(0, RiseTouchWheel.button(null, 0, wheelCombos), "missing wheel mapping is empty");
+        long[] comboOnly = new long[Controls.COMBOS];
+        comboOnly[2] = Controls.ZL | Controls.X;
+        equal(Controls.ZL | Controls.X, RiseTouchWheel.button(new int[] {3}, 0, comboOnly),
+                "wheel binding resolves a combo without a displayed layout button");
         RiseMenuPointerTouch menu = new RiseMenuPointerTouch();
         check(menu.down(1, 200, 200, 1000, 100), "capture direct tap");
         check(!menu.move(1, 200, 210), "touch jitter is not a drag");
@@ -62,6 +105,32 @@ public final class RiseTouchModulesTest {
         try { LayoutFiles.presetFile(new java.io.File("root"), 0); }
         catch (IllegalArgumentException expected) { invalidPreset = true; }
         check(invalidPreset, "preset slot is range checked");
+        java.nio.file.Path presetRoot = java.nio.file.Files.createTempDirectory(java.nio.file.Paths.get("."), "preset-name-test-");
+        try {
+            java.io.File preset = LayoutFiles.presetFile(presetRoot.toFile(), 1);
+            preset.getParentFile().mkdirs();
+            java.nio.file.Files.write(preset.toPath(), new byte[0]);
+            check(LayoutFiles.presetName(presetRoot.toFile(), 1) == null, "unnamed preset keeps its numbered default");
+            LayoutFiles.renamePreset(presetRoot.toFile(), 1, "  Hunt  ");
+            check("Hunt".equals(LayoutFiles.presetName(presetRoot.toFile(), 1)), "renamed preset persists its custom name");
+            boolean longName = false;
+            try { LayoutFiles.renamePreset(presetRoot.toFile(), 1, "abcdefghijklmnopqrstuvwxyz"); }
+            catch (IllegalArgumentException expected) { longName = true; }
+            check(longName && "Hunt".equals(LayoutFiles.presetName(presetRoot.toFile(), 1)),
+                    "invalid rename preserves the saved name");
+            LayoutFiles.renamePreset(presetRoot.toFile(), 1, "");
+            check(LayoutFiles.presetName(presetRoot.toFile(), 1) == null, "empty name restores the numbered default");
+        } finally {
+            java.io.File presetDir = new java.io.File(presetRoot.toFile(), "touch_layout_presets");
+            java.nio.file.Files.deleteIfExists(new java.io.File(presetDir, "01.zip").toPath());
+            java.nio.file.Files.deleteIfExists(new java.io.File(presetDir, "01.name").toPath());
+            java.nio.file.Files.deleteIfExists(presetDir.toPath());
+            java.nio.file.Files.deleteIfExists(presetRoot);
+        }
+        check("Combo name".equals(Controls.cleanComboLabel("  Combo name  ")) && Controls.cleanComboLabel("  ") == null,
+                "combo names are trimmed and blank names restore the default");
+        check(Controls.cleanComboLabel("abcdefghijklmnopqrstuvwxyz").length() == 24,
+                "combo names are limited to 24 characters");
 
         RiseButtonPulse item = new RiseButtonPulse();
         item.add(Controls.L | Controls.A, 100);
@@ -94,26 +163,23 @@ public final class RiseTouchModulesTest {
         camera.cancel();
         check(!camera.owns(1) && !camera.owns(3), "cancel releases camera pointers");
 
-        RiseTargetLock lock = new RiseTargetLock();
-        equal(RiseTargetLock.NEXT, lock.release(true, false, 90), "tap cycles");
-        equal(RiseTargetLock.UNLOCK, lock.release(true, false, 500), "hold unlocks");
-        equal(0, lock.release(false, false, 90), "cancel cannot lock");
-        equal(0, lock.release(true, true, 90), "drag cannot lock");
         check(RiseThermalBoost.allowed(1, 2), "GPU boost remains below moderate thermal status");
         check(!RiseThermalBoost.allowed(2, 2), "GPU boost stops at moderate thermal status");
         equal(Controls.Ctl.values().length, Controls.HOME.length, "layout covers every control");
-        if (Controls.Ctl.AUTO_ZR.combo() || Controls.Ctl.TARGET_LOCK.combo()) throw new AssertionError("dedicated controls are not combos");
+        if (Controls.Ctl.AUTO_ZR.combo()) throw new AssertionError("dedicated controls are not combos");
+        for (Controls.Ctl c : new Controls.Ctl[]{Controls.Ctl.WIREBUG_A, Controls.Ctl.WIREBUG_X, Controls.Ctl.WIREBUG_B})
+            check(!c.combo() && Controls.isButton(c), "wirebug action is an independent layout button");
         for (Controls.Ctl c : new Controls.Ctl[]{Controls.Ctl.DPAD_TOGGLE, Controls.Ctl.HUD_MAP, Controls.Ctl.HUD_ITEMS}) {
             check(!c.combo() && !Controls.isButton(c), "UI action cannot become a held controller button");
         }
         for (Controls.Ctl c : new Controls.Ctl[]{Controls.Ctl.HUD_WIREBUG, Controls.Ctl.HUD_SCROLL,
                 Controls.Ctl.HUD_RADIAL, Controls.Ctl.HUD_SHORTCUT})
             check(c.hud() && !c.combo() && !Controls.isButton(c), "HUD layout handle is not an input button");
-        check(Controls.isCustomIcon(Controls.Ctl.A, true) && Controls.isCustomIcon(Controls.Ctl.ZR, true),
-                "existing game buttons can replace their default drawing with a custom icon");
-        check(!Controls.isCustomIcon(Controls.Ctl.A, false) && !Controls.isCustomIcon(Controls.Ctl.MENU, true) &&
-                !Controls.isCustomIcon(Controls.Ctl.COMBO1, true),
-                "replacement icon requires an image on an existing game button");
+        check(Controls.isCustomIcon(Controls.Ctl.A, true) && Controls.isCustomIcon(Controls.Ctl.ZR, true) &&
+                Controls.isCustomIcon(Controls.Ctl.COMBO1, true),
+                "game buttons and combos can replace their drawing with a custom icon");
+        check(!Controls.isCustomIcon(Controls.Ctl.A, false) && !Controls.isCustomIcon(Controls.Ctl.MENU, true),
+                "replacement icon requires an image on an input button");
         check(RiseWirebugLayout.x(Float.NaN) == RiseWirebugLayout.HOME_X, "wirebug invalid position defaults");
         check(RiseWirebugLayout.y(-1) == RiseWirebugLayout.HEIGHT / 2, "wirebug top clamp");
         check(RiseWeaponScrollLayout.x(2) == 1 - RiseWeaponScrollLayout.WIDTH / 2, "weapon scroll right clamp");
@@ -152,6 +218,38 @@ public final class RiseTouchModulesTest {
         check(RiseMapLayout.x(1) == 1 - RiseMapLayout.WIDTH / 2, "map can reach the full-screen right edge");
         check(RiseMapLayout.x(0) == RiseMapLayout.WIDTH / 2, "map can reach the full-screen left edge");
         check(RiseMapLayout.y(2) == 1 - RiseMapLayout.HEIGHT / 2, "map bottom clamp");
+        check(Math.abs(RiseMapLayout.screenX(RiseMapLayout.HOME_X, 400, 2960) - 732.8f) < .001f,
+                "map home handle follows the centered game viewport");
+        check(Math.abs(RiseMapLayout.viewX(732.8f, 400, 2960) - RiseMapLayout.HOME_X) < .001f,
+                "map drag converts screen coordinates back into viewport coordinates");
+        float[] viewport = RiseMapLayout.viewport(3200, 1440, 16f / 10f, 0, 0);
+        check(viewport[0] == 448 && viewport[1] == 0 && viewport[2] == 2752 && viewport[3] == 1440,
+                "16:10 viewport is centered within a 20:9 screen");
+        check(Math.abs(RiseMapLayout.screenX(.9f, viewport[0], viewport[2]) - 2521.6f) < .001f,
+                "map frame uses the same viewport as the game picture");
+        viewport = RiseMapLayout.viewport(3200, 1440, 21f / 9f, 0, 0);
+        check(viewport[0] == 0 && viewport[1] == 34 && viewport[2] == 3200 && viewport[3] == 1405,
+                "21:9 viewport letterboxes vertically on a 20:9 screen");
+        viewport = RiseMapLayout.viewport(3200, 1440, 0, 0, 0);
+        check(viewport[0] == 0 && viewport[1] == 0 && viewport[2] == 3200 && viewport[3] == 1440,
+                "stretch mode uses the full screen");
+        viewport = RiseMapLayout.viewport(3200, 1440, 16f / 9f, 0, 0);
+        check(viewport[0] == 320 && viewport[1] == 0 && viewport[2] == 2880 && viewport[3] == 1440,
+                "16:9 viewport keeps its existing position");
+        viewport = RiseMapLayout.viewport(2880, 1380, 16f / 10f, 160, 24);
+        check(viewport[0] == 496 && viewport[1] == 24 && viewport[2] == 2704 && viewport[3] == 1404,
+                "16:10 map uses the game surface origin and size inside a larger touch overlay");
+        check(Math.abs(RiseMapLayout.screenX(.9f, viewport[0], viewport[2]) - 2483.2f) < .001f
+                        && Math.abs(RiseMapLayout.viewX(2483.2f, viewport[0], viewport[2]) - .9f) < .001f,
+                "map frame and dragging share the offset game surface coordinates");
+        viewport = RiseMapLayout.viewport(2880, 1380, 4f / 3f, 160, 24);
+        check(viewport[0] == 680 && viewport[1] == 24 && viewport[2] == 2520 && viewport[3] == 1404,
+                "4:3 map retains both game surface offsets");
+        viewport = RiseMapLayout.viewport(2880, 1380, 0, 160, 24);
+        check(viewport[0] == 160 && viewport[1] == 24 && viewport[2] == 3040 && viewport[3] == 1404,
+                "stretch map uses the game surface instead of the overlay extent");
+        check(Math.abs(RiseMapLayout.viewY(720, 0, 1440) - .5f) < .001f,
+                "map drag converts vertical screen coordinates back into viewport coordinates");
         check(RiseItemBarLayout.y(Float.POSITIVE_INFINITY) == RiseItemBarLayout.HOME_Y, "items invalid position defaults");
         check(RiseItemBarLayout.x(2) == 1 - RiseItemBarLayout.WIDTH / 2, "items right clamp");
         check(RiseItemBarLayout.offsetX(RiseItemBarLayout.HOME_X, 1000) == 0, "default items have no offset");

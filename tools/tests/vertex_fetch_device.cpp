@@ -249,6 +249,49 @@ bool overlay_windows(Program& paint, const cmd::SetRenderTargets& target, void* 
     const auto mismatches = pixels.size() - std::count(pixels.begin(), pixels.end(), gpu_value);
     printf("compute subrange after neighbouring CPU write: %zu/%zu pixels incorrect\n", mismatches, pixels.size());
     bad += mismatches;
+
+    // Three GPU-written words separated by CPU-owned bytes must survive a copy of the whole window.
+    alignas(256) std::array<uint32_t, 64> copied{};
+    for (unsigned vertex = 0; vertex < 3; ++vertex)
+        for (unsigned word = 0; word < 4; ++word) copied[vertex * 4 + word] = word + 1;
+    const uint64_t copy_base = reinterpret_cast<uintptr_t>(copied.data());
+    constexpr uint64_t copy_bytes = 3 * sizeof(Words);
+    const BufferRange copy_vertices[] = {{copy_base + 64, copy_bytes}, {copy_base + 68, copy_bytes}};
+    CommandList copy_list;
+    copy_list.commands = {cmd::BindProgram{&writer, 32}};
+    for (unsigned vertex = 0; vertex < 3; ++vertex) {
+        copy_list.commands.emplace_back(cmd::BindStorageBuffer{5, 0, {copy_base + vertex * sizeof(Words), 4}});
+        copy_list.commands.emplace_back(cmd::Dispatch{1, 1, 1});
+    }
+    copy_list.commands.emplace_back(cmd::Barrier{~0});
+    copy_list.commands.emplace_back(cmd::CopyBuffer{copy_base, copy_base + 64, copy_bytes});
+    copy_list.commands.emplace_back(target);
+    copy_list.commands.emplace_back(cmd::Viewport{0, 0, 0, 16, 8});
+    copy_list.commands.emplace_back(cmd::Scissor{0, 0, 0, 8, 8});
+    copy_list.commands.emplace_back(cmd::ClearColor{0, {}, 15});
+    copy_list.commands.emplace_back(cmd::BindProgram{&paint, 3});
+    copy_list.commands.emplace_back(cmd::BindVertexAttribs{{attrs, 5, no_spill}});
+    copy_list.commands.emplace_back(cmd::BindVertexStreams{{&stream, 1, no_spill}});
+    copy_list.commands.emplace_back(cmd::BindVertexBuffers{0, {&copy_vertices[0], 1, no_spill}});
+    copy_list.commands.emplace_back(cmd::Draw{4, -1, 3, 0, 0, 0, 0, 1});
+    // The destination overlaps a GPU-only source: snapshot before replacing the source overlay.
+    copy_list.commands.emplace_back(cmd::CopyBuffer{copy_base + 64, copy_base + 68, copy_bytes});
+    copy_list.commands.emplace_back(cmd::CopyBuffer{copy_base + 68, copy_base + 68, copy_bytes});
+    copy_list.commands.emplace_back(cmd::CopyBuffer{copy_base + 68, copy_base + 64, 0});
+    copy_list.commands.emplace_back(cmd::Scissor{0, 8, 0, 8, 8});
+    copy_list.commands.emplace_back(cmd::BindVertexBuffers{0, {&copy_vertices[1], 1, no_spill}});
+    copy_list.commands.emplace_back(cmd::Draw{4, -1, 3, 0, 0, 0, 0, 1});
+    copy_list.commands.emplace_back(cmd::SetRenderTargets{});
+    execute({&copy_list});
+    wait_idle();
+    nvnTextureReadTexels(texture, nullptr, &all, pixels.data());
+    const Words copied_value{1 ^ 0x13579bdfu, 2, 3, 4};
+    unsigned copy_bad[2]{};
+    for (unsigned y = 0; y < 8; ++y)
+        for (unsigned x = 0; x < 16; ++x) copy_bad[x / 8] += pixels[y * 16 + x] != copied_value;
+    printf("mixed CopyBuffer: %u/64 pixels incorrect; overlapping CopyBuffer: %u/64 pixels incorrect\n",
+           copy_bad[0], copy_bad[1]);
+    bad += copy_bad[0] + copy_bad[1];
     return bad == 0;
 }
 } // namespace

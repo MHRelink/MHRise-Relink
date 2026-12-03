@@ -335,14 +335,18 @@ GameClock* game_clock() {
 // pasan del 100 %, como pronto 0,5 s después del cambio anterior y solo si el ejecutor cabe (si el frame lo limita la CPU,
 // bajar la resolución no lo arregla). Sube tras 3 s sin cambios si el peor de esos 90 frames, escalado por los píxeles
 // del paso de arriba, cabe en el 78 % (con 2 s y el 80 % subía y bajaba 7 veces en 10 s al entrar en la misión).
+// <datos>/dynres_wide (en vivo): usa 50..100% y empieza baja después de cada carga; si no, 73..100% y empieza llena.
 // <datos>/no_dynamic_resolution (en vivo): quieta en la resolución base.
 // Resolución base (en vivo, el menú de opciones): la escena de portátil es 960x540 dentro de la salida de 1280x720, y la
 // profundidad y el resto de la escena ya son de 1280x720, así que el ratio puede subir hasta llenarla. <datos>/resolution_576,
 // resolution_648 o resolution_720: la escena a 1024x576, 1152x648 o 1280x720 (720p de verdad, sin escalar del juego), y
 // la dinámica baja desde ahí con los mismos pasos. Sin ninguno, 960x540 como el juego.
 constexpr size_t kRateField = 0x1a78;
-constexpr float kRates[] = {1.0f, 0.93334f, 0.86667f, 0.80001f, 0.73334f};  // un poco por encima: floor no pierde un píxel
-constexpr int kLevels = static_cast<int>(std::size(kRates));
+constexpr float kStandardRates[] = {1.0f, 0.93334f, 0.86667f, 0.80001f, 0.73334f};  // un poco por encima: floor no pierde un píxel
+constexpr float kWideRates[] = {1.0f, 0.87501f, 0.75001f, 0.62501f, 0.50001f};
+static_assert(std::size(kStandardRates) == std::size(kWideRates));
+constexpr int kLevels = static_cast<int>(std::size(kStandardRates));
+const float* dynamic_rates() { return NVN_FLAG("dynres_wide") ? kWideRates : kStandardRates; }
 
 // La base elegida: el ratio sobre 960x540 y las líneas, para el log
 struct BaseResolution {
@@ -390,11 +394,12 @@ volatile float* game_quality_rate() {
 // Desde el hilo que presenta, una vez por frame. period_ns: lo que dura un frame (el presupuesto).
 void dynamic_resolution(int64_t period_ns) {
     DynamicResolution& d = g_dynres;
+    const float* rates = dynamic_rates();
     volatile float* rate = game_quality_rate();
     if (!rate) return;
     const float now = *rate;
     if (now < 0.2f) {  // cargando (0,1): es del juego; al acabar pone 1,0 y se vuelve a empezar desde arriba
-        d.level = 0;
+        d.level = NVN_FLAG("dynres_wide") ? kLevels - 1 : 0;
         d.count = d.next = 0;
         d.since_change = 1000;
         return;
@@ -402,8 +407,8 @@ void dynamic_resolution(int64_t period_ns) {
     const BaseResolution base = base_resolution();
     static int base_logged = 0;
     if (base.lines != base_logged) {
-        NVN_LOG("resolución base: %dp (escena %dx%d)%s\n", base.lines, static_cast<int>(960 * base.rate),
-                static_cast<int>(540 * base.rate), NVN_FLAG("no_dynamic_resolution") ? ", fija" : ", la dinámica baja desde ahí");
+        NVN_LOG("resolución base: %dp (escena %dx%d), dinámica %s\n", base.lines, static_cast<int>(960 * base.rate),
+                static_cast<int>(540 * base.rate), NVN_FLAG("no_dynamic_resolution") ? "off" : NVN_FLAG("dynres_wide") ? "wide" : "standard");
         base_logged = base.lines;
     }
     if (NVN_FLAG("no_dynamic_resolution")) {
@@ -432,20 +437,20 @@ void dynamic_resolution(int64_t period_ns) {
         if (level == d.level && d.count >= 90 && d.since_change >= 90 && level > 0) {
             int64_t worst = 0;
             for (int k = 0; k < 90; k++) worst = std::max(worst, last(k));
-            const double up = static_cast<double>(kRates[level - 1]) / kRates[level];
+            const double up = static_cast<double>(rates[level - 1]) / rates[level];
             if (worst * up * up < 0.78 * budget) level--;
         }
         if (level != d.level) {
             if (d.logged++ < 40)
-                NVN_LOG("resolución dinámica: x%.3f -> x%.3f (escena ~%dx%d), GPU del juego %.1f ms\n", kRates[d.level],
-                        kRates[level], static_cast<int>(960 * base.rate * kRates[level]),
-                        static_cast<int>(540 * base.rate * kRates[level]), gpu / 1e6);
+                NVN_LOG("resolución dinámica: x%.3f -> x%.3f (escena ~%dx%d), GPU del juego %.1f ms\n", rates[d.level],
+                        rates[level], static_cast<int>(960 * base.rate * rates[level]),
+                        static_cast<int>(540 * base.rate * rates[level]), gpu / 1e6);
             d.level = level;
             d.since_change = 0;
             d.changes++;
         }
     }
-    const float want = base.rate * kRates[d.level];
+    const float want = base.rate * rates[d.level];
     if (now != want) {
         *rate = want;
         d.written = d.written || want != 1.0f;
@@ -495,7 +500,7 @@ void log_pace(const nvn::Window& w) {
                 "%.1f); ejecutor %.1f ms/frame (peor %.1f, %.1f esperando a la GPU); pipelines en NvnSubmit %llu (%.0f ms), "
                 "en segundo plano %llu (%.1f ms esperando pipelines), %llu draws omitidos por traducción, registradas %llu (%.0f ms); traducciones en NvnSubmit %llu (%.0f ms), precargadas %llu "
                 "(%.0f ms)\n",
-                frames / secs, static_cast<unsigned long long>(slow), worst_ns / 1e6, w.present_interval, kRates[g_dynres.level],
+                frames / secs, static_cast<unsigned long long>(slow), worst_ns / 1e6, w.present_interval, dynamic_rates()[g_dynres.level],
                 static_cast<unsigned long long>(std::exchange(g_dynres.changes, 0)),
                 gpu_frames ? gpu_sum / 1e6 / gpu_frames : 0.0, gpu_max / 1e6, run / 1e6 / std::max<uint64_t>(frames, 1),
                 run_max / 1e6, wait / 1e6 / std::max<uint64_t>(frames, 1), static_cast<unsigned long long>(live), live_ns / 1e6,

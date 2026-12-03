@@ -19,8 +19,6 @@ int main() {
             end
             function t:get_address() return self.address end
             function t:get_field(name) return self[name] end
-            function t:get_isBossEnemy() return self.large ~= false end
-            function t:isDieBehaviorActive() return self.dead == true end
             return t
         end
         function collection(items)
@@ -30,39 +28,25 @@ int main() {
         hunter = object{drawn=false, input=true,
             isWeaponOn=function(s) return s.drawn end, isInput=function(s) return s.input end}
         manager = object{findMasterPlayer=function() return hunter end}
+        game = object{status=2,getStatus=function(s) return s.status end}
         gui = object{blocked=false, menu=false, hud=true, pouch={open=false}, _guiFsmManagerBehaviorList=collection({}),
             IsPlayerAllInputDisable=function(s) return s.blocked end,
             isMenuFullOpen=function(s) return s.menu end, isOpenHud=function(s) return s.hud end,
             get_refGuiItemPouchWindow=function(s) return object{isOpen=function() return s.pouch.open end} end}
-        enemies = {object{address=10}, object{address=20}, object{address=30}, object{address=40, targetPossible=1}}
-        list = object{get_Count=function() return #enemies end, get_Item=function(_,i)
-            local enemy = enemies[i+1]
-            return object{_RefEnemy=enemy, _TargetPossibleType=enemy.targetPossible or 2}
-        end}
-        target = object{address=100, mode=1, current=nil,
-            GetTargetEnemy=function(s) return s.current end,
-            GetTargetEnemyList=function() return list end,
-            ChangeTargetEnemy=function(s,e) s.current=e end,
-            UnlockTargetEnemy=function(s) s.current=nil end,
-            GetTargetCameraType=function(s) return s.mode end,
-            ChangeTargetCamera=function(s,m) s.mode=m end}
-        camera = object{get_RefTargetCameraManager=function() return target end}
         sdk = {get_managed_singleton=function(name)
             return ({['snow.player.PlayerManager']=manager, ['snow.gui.GuiManager']=gui,
-                      ['snow.CameraManager']=camera})[name]
+                ['snow.SnowGameManager']=game})[name]
         end}
     )lua");
     run(L,
 #include "loader/rise_game_state.lua.h"
         , 1);
     lua_setglobal(L, "read_state");
-    run(L,
-#include "loader/rise_target_lock.lua.h"
-        , 1);
-    lua_setglobal(L, "target_lock");
     run(L, R"lua(
         assert(read_state()==6)
         hunter.drawn=true; assert(read_state()==2) -- Keep HUD touch active, but never synthesize run while drawn.
+        hunter.drawn=false; assert(read_state()==6)
+        hunter.drawn=true; assert(read_state()==2) -- Drawing again clears CAN_RUN after resuming.
         gui.menu=true; assert(read_state()==1)
         gui.menu=false; gui.pouch.open=true; assert(read_state()==16); gui.pouch.open=false
         gui.menu=true; assert(read_state()==1)
@@ -81,28 +65,16 @@ int main() {
         view.visible=false
         assert(read_state()==6) -- Hidden GUI roots do not block hunt input.
         gui._guiFsmManagerBehaviorList=collection({})
-        assert(target_lock(1,true) and target.current==enemies[1] and target.mode==2)
-        target.current=nil -- Some game builds update the target getter one frame later.
-        assert(target_lock(1,true) and target.current==enemies[2])
-        target.current={get_address=function() return 99 end} -- A stale non-null getter must also use our last selection.
-        assert(target_lock(1,true) and target.current==enemies[3])
-        assert(not target_lock(1,true) and target.current==nil and target.mode==1)
-        enemies[4]=nil -- The non-targetable entry was skipped; keep later fixtures contiguous.
-        assert(target_lock(1,true))
-        assert(not target_lock(2,true) and target.current==nil and target.mode==1)
-        assert(not target_lock(1,false) and target.current==nil)
-        enemies[2].large=false; enemies[3].dead=true
-        assert(target_lock(1,true) and target.current==enemies[1])
-        assert(not target_lock(1,true) and target.current==nil) -- Small/dead monsters skipped.
-        enemies[3]=nil; enemies[2]=nil
-        assert(target_lock(1,true) and target.current==enemies[1])
-        assert(not target_lock(1,true) and target.current==nil)
-        assert(target_lock(1,true))
-        target.current=nil
-        assert(not target_lock(0,true) and target.mode==1)
-        enemies[1]=nil
-        assert(not target_lock(1,true))
-        assert(read_state()==6) -- Target module state never changes run/menu state.
+        game.status=1; assert(read_state()==38) -- Village is independent of HUD visibility.
+        gui.hud=false; assert(read_state()==36)
+        hunter.drawn=true; assert(read_state()==32)
+        gui.menu=true; assert(read_state()==1) -- Never expose village ride permission in menus.
+        gui.menu=false; hunter.input=false; assert(read_state()==0)
+        hunter.input=true; game.status=3; assert(read_state()==0) -- Results are not a village.
+        game.getStatus=function() error('unavailable game status') end
+        assert(read_state()==0) -- Missing status fails closed without breaking ordinary touch state.
+        game.getStatus=function(s) return s.status end
+        game.status=2; hunter.drawn=false; gui.hud=true
     )lua");
     run(L,
 #include "loader/rise_hud_transform.lua.h"
@@ -125,18 +97,20 @@ int main() {
                 get_ScreenSize=function(s) return s.size end,
                 set_Position=function(s,p) s.pos=p; s.writes=s.writes+1 end}
         end
-        mapView, itemView, scrollView, radialView, shortcutView = makeView(1), makeView(2), makeView(8), makeView(9), makeView(10)
+        mapView, itemView, actionView, scrollView, radialView, shortcutView = makeView(1), makeView(2), makeView(11), makeView(8), makeView(9), makeView(10)
+        actionView.size=hudObject{w=500,h=200}
+        actionView.pos={x=50,y=60,z=3}
         quest = hudObject{refMapBehavior=hudObject{_view=mapView}}
         wirebugView = makeView(6)
         currentItemView=itemView
-        itemPanel = hudObject{address=2, pos={x=10,y=20,z=3}, writes=0,
+        itemPanel = hudObject{address=12, pos={x=10,y=20,z=3}, writes=0,
             get_Position=function(s) return s.pos end,
             set_Position=function(s,p) s.pos=p; s.writes=s.writes+1 end,
             get_Component=function() return hudObject{get_View=function() return currentItemView end} end}
         actionPanel = hudObject{address=3, pos={x=10,y=20,z=3}, writes=0,
             get_Position=function(s) return s.pos end,
             set_Position=function(s,p) s.pos=p; s.writes=s.writes+1 end,
-            get_Component=function() return hudObject{get_View=function() return itemView end} end}
+            get_Component=function() return hudObject{get_View=function() return actionView end} end}
         slider = hudObject{_ItemPanel=itemPanel, _ActionPanel=actionPanel}
         gui.guiHudItemActionSliderUIObject = hudObject{getComponent=function(_,t)
             assert(t=='snow.gui.GuiHud_ItemActionSlider')
@@ -227,6 +201,7 @@ int main() {
             assert(iconX-baseX==2 and iconY-baseY==3)
             assert(greenRView.pos.x==10 and greenRView.pos.y==20 and greenRView.writes==0)
         end
+        local actionStartX,actionStartY=actionPanel.pos.x,actionPanel.pos.y
         assert(not move_weapon_scroll(0,0) and scrollView.writes==0)
         assertScrollGroup(0,0)
         assert(not move_map(0,0) and mapView.writes==0)
@@ -234,25 +209,29 @@ int main() {
         assert(itemView.writes==0) -- Separate transform state.
         for i=1,100 do assert(move_map(.1,.2)) end
         assert(mapView.writes==1 and mapView.pos.x==110) -- Never accumulates offsets.
-        assert(move_items(-.2,-.1) and itemPanel.pos.x==-190 and itemPanel.pos.y==-30)
+        assert(move_items(-.2,-.1) and itemView.pos.x==-190 and itemView.pos.y==-30 and
+            itemPanel.pos.x==10 and itemPanel.pos.y==20 and actionPanel.pos.x==actionStartX and actionPanel.pos.y==actionStartY,
+            'the pouch handle applies one transform to the item View and leaves the action prompt fixed')
+        for i=1,100 do assert(move_items(-.2,-.1)) end
+        assert(itemPanel.writes==0 and itemView.writes==1 and actionPanel.writes==0 and
+            itemView.pos.x==-190 and itemView.pos.y==-30,
+            'reapplying the same offset does not accumulate drift')
+        assert(not move_items(0,0) and itemView.pos.x==10 and itemView.pos.y==20 and
+            itemPanel.pos.x==10 and itemPanel.pos.y==20 and actionPanel.pos.x==actionStartX and actionPanel.pos.y==actionStartY,
+            'resetting the pouch handle restores the item View and leaves the action prompt fixed')
         local sliderUi = gui.guiHudItemActionSliderUIObject
         gui.guiHudItemActionSliderUIObject=nil
         assert(not move_items(-.2,-.1)) -- Keep the item layout baseline while its UI is temporarily absent.
         gui.guiHudItemActionSliderUIObject=sliderUi
-        assert(move_items(-.2,-.1) and itemPanel.pos.x==-190 and itemPanel.pos.y==-30)
-        itemPanel.pos={x=-150,y=-10,z=3} -- D-pad item selection can relayout the game panel; keep the chosen HUD position.
-        assert(move_items(-.2,-.1) and itemPanel.pos.x==-190 and itemPanel.pos.y==-30)
-        currentItemView=makeView(22) -- A recreated GUI view must retain the chosen screen position.
-        assert(move_items(-.2,-.1) and itemPanel.pos.x==-190 and itemPanel.pos.y==-30)
-        itemPanel=hudObject{address=23, pos={x=0,y=0,z=3}, writes=0,
-            get_Position=function(s) return s.pos end,
-            set_Position=function(s,p) s.pos=p; s.writes=s.writes+1 end,
-            get_Component=function() return hudObject{get_View=function() return currentItemView end} end}
-        slider._ItemPanel=itemPanel
-        local itemMoved=move_items(-.2,-.1)
-        assert(itemMoved and itemPanel.pos.x==-190 and itemPanel.pos.y==-30,
-            'recreated pouch panel: '..tostring(itemMoved)..','..tostring(itemPanel.pos.x)..','..tostring(itemPanel.pos.y))
-        assert(actionPanel.pos.x==10 and actionPanel.pos.y==20, 'item move changed action prompt: '..tostring(actionPanel.pos.x)..','..tostring(actionPanel.pos.y)) -- Item layout leaves the action prompt alone.
+        assert(move_items(-.2,-.1) and itemView.pos.x==-190 and itemView.pos.y==-30)
+        itemView.pos={x=-150,y=-10,z=3} -- Game relayout must not move the editor-selected View.
+        assert(move_items(-.2,-.1) and itemView.pos.x==-190 and itemView.pos.y==-30)
+        currentItemView=makeView(22) -- A recreated View keeps the editor-selected screen position.
+        assert(move_items(-.2,-.1) and currentItemView.pos.x==-190 and currentItemView.pos.y==-30 and
+            itemPanel.pos.x==10 and itemPanel.pos.y==20)
+        assert(not move_items(0,0) and currentItemView.pos.x==10 and currentItemView.pos.y==20 and
+            itemPanel.pos.x==10 and itemPanel.pos.y==20 and
+            actionPanel.pos.x==actionStartX and actionPanel.pos.y==actionStartY)
         assert(mapView.pos.x==110)
         assert(move_wirebug(.1,.2) and wirebugView.pos.x==110 and wirebugView.pos.y==120)
         for i=1,100 do assert(move_wirebug(.1,.2)) end
@@ -277,13 +256,15 @@ int main() {
         scrollPanels[5].parent=scrollView
         assert(move_weapon_scroll(.2,-.1) and scrollView.writes==1)
         assertScrollGroup(200,-50)
-        assert(itemView.writes==0 and radialView.writes==0 and shortcutView.writes==0)
+        assert(itemPanel.writes==0 and itemView.writes>0 and currentItemView.writes>0 and actionPanel.writes==0 and
+            actionView.writes==0 and
+            radialView.writes==0 and shortcutView.writes==0)
         assert(move_radial(.1,.2) and radialPanel.pos.x==110 and radialPanel.pos.y==120)
         assert(move_shortcut(-.2,-.1) and shortcutPanel.pos.x==-190 and shortcutPanel.pos.y==-30)
         assert(radialPanel.pos.x==110 and radialPanel.pos.y==120) -- Independent radial transform.
         assert(shortcutPanel.pos.x==-190 and shortcutPanel.pos.y==-30) -- Independent shortcut transform.
-        assert(itemPanel.pos.x==-190 and mapView.pos.x==110 and wirebugView.pos.x==110)
-        assert(actionPanel.pos.x==10 and actionPanel.pos.y==20) -- Neither action prompt nor quest panel moves.
+        assert(mapView.pos.x==110 and wirebugView.pos.x==110)
+        assert(actionPanel.pos.x==10 and actionPanel.pos.y==20)
         mapView.pos={x=30,y=40,z=5} -- Game relayout supplies a new base.
         assert(move_map(.1,.2) and mapView.pos.x==130 and mapView.pos.y==140)
         assert(not move_map(0,0) and mapView.pos.x==30 and mapView.pos.y==40 and mapView.pos.z==5)
@@ -298,6 +279,13 @@ int main() {
         mapView.size.w=1000; assert(move_map(0/0,0) and mapView.writes==writes)
         mapView.pos.x=math.huge; assert(move_map(.2,0) and mapView.writes==writes)
         mapView.pos={x=210,y=20,z=3}
+        assert(not move_items(0,0))
+        assert(move_items(.1,.2) and currentItemView.pos.x==110 and currentItemView.pos.y==120 and
+            actionPanel.pos.x==actionStartX and actionPanel.pos.y==actionStartY,
+            'the item View moves independently from the action prompt')
+        assert(not move_items(0,0) and currentItemView.pos.x==10 and currentItemView.pos.y==20 and
+            actionPanel.pos.x==actionStartX and actionPanel.pos.y==actionStartY,
+            'resetting the item View leaves the action prompt fixed')
         gui.guiHudItemActionSliderUIObject=nil
         assert(not move_items(.1,0))
         assert(not move_map(0,0) and mapView.pos.x==10)

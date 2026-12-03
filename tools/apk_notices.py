@@ -10,6 +10,7 @@ def notices(*, vendor=None, lua_deps=None):
         "GPL-3.0.txt": ROOT / "LICENSE",
         "THIRD_PARTY_NOTICES.md": ROOT / "THIRD_PARTY_NOTICES.md",
         "mod-archives.txt": ROOT / "android/assets/licenses/mod-archives.txt",
+        "winlator-filter.txt": ROOT / "android/assets/licenses/winlator-filter.txt",
         "libadrenotools.txt": ROOT / "runtime/external/libadrenotools/LICENSE",
         "linkernsbypass.txt": ROOT / "runtime/external/libadrenotools/lib/linkernsbypass/LICENSE",
         "volk.txt": ROOT / "runtime/external/volk/LICENSE.md",

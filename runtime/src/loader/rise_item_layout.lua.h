@@ -6,6 +6,6 @@ return function(dx, dy)
     local hud = object and object:call('getComponent(System.Type)', sdk.typeof('snow.gui.GuiHud_ItemActionSlider'))
     local panel = hud and hud:get_field('_ItemPanel')
     local component = panel and panel:call('get_Component()')
-    return apply(panel, dx, dy, component and component:call('get_View()'))
+    return apply(component and component:call('get_View()'), dx, dy)
 end
 )lua"

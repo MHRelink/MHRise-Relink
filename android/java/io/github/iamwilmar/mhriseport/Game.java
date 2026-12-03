@@ -39,7 +39,7 @@ final class Game {
             "55d50ca1805e9c5bba508d601add852f255a32ba000000000000000000000000", "re_chunk_000.pak.patch_015.pak", true);
     static final Profile JP_1602 = new Profile(
             "jp-16.0.2", "Japan · 16.0.2", "日版 · 16.0.2", "16.0.2", 0x0100559011740000L,
-            "d2fd97779381fb9a836c674192d0133adbf4acac000000000000000000000000", "re_chunk_000.pak.patch_016.pak", false);
+            "d2fd97779381fb9a836c674192d0133adbf4acac000000000000000000000000", "re_chunk_000.pak.patch_016.pak", true);
     static final List<Profile> PROFILES = Collections.unmodifiableList(Arrays.asList(US_1601, JP_1602));
 
     static Profile byId(String id) {

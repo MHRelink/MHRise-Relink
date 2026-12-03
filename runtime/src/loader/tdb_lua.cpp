@@ -13,6 +13,7 @@
 #include "loader/lua_values.h"
 #include "loader/mod_ui.h"
 #include "loader/nso.h"
+#include "loader/quest_loader.h"
 #include "loader/tdb71.h"
 #include "nnsdk/game_profile.h"
 #include "loader/tls.h"
@@ -524,6 +525,20 @@ bool load_scripts(lua_State *L, const fs::path &directory,
   }
   return ok;
 }
+// Quest data must exist before ordinary scripts look it up.
+void add_quests(lua_State *L, const fs::path &framework) {
+  std::string message;
+  bool ok = false;
+  mod_lua::set_loading_script("quest_loader");
+  try {
+    ok = mod_lua::load_quests(L, framework, message);
+  } catch (const std::exception &e) {
+    message = std::string("Quest Loader: ") + e.what();
+  }
+  mod_lua::set_loading_script({});
+  if (!message.empty())
+    report(message.c_str(), !ok);
+}
 bool initialize_resident(const Module &main, const fs::path &directory,
                          bool run = true) {
   const auto *profile = game_profile::for_build_id(main.build_id);
@@ -585,6 +600,8 @@ bool initialize_resident(const Module &main, const fs::path &directory,
     open_live_read(L, *resident_frame);
   mod_lua::select_event_state(L, &resident_gc);
   mod_lua::watch_missing_calls(L);
+  if (run && resident_frame)
+    add_quests(L, directory.parent_path());
   return !run || load_scripts(L, directory);
 }
 
@@ -717,6 +734,7 @@ void on_player_update(uintptr_t context, uintptr_t manager) {
       open_live_read(resident_vm.get(), *resident_frame);
       if (!mod_lua::install_app_entries(p.main, *resident_metadata))
         throw std::runtime_error("via.Application not initialized");
+      add_quests(resident_vm.get(), p.script.parent_path());
       load_scripts(resident_vm.get(), p.script.parent_path() / "autorun");
       auto live = p.script.parent_path() / "live";
       if (fs::exists(live))
@@ -756,6 +774,13 @@ void on_player_update(uintptr_t context, uintptr_t manager) {
           (resident_vm && lua_getstack(resident_vm.get(), 0, &activation))) {
         p.pending.fetch_or(pending);
         return;
+      }
+      if (auto *old = resident_vm.get()) {  // (Quest Loader's quests out of the game's dictionary first)
+        if (lua_getglobal(old, "__quest_loader_unload") == LUA_TFUNCTION) {
+          if (lua_pcall(old, 0, 0, 0) != LUA_OK)
+            lua_pop(old, 1);
+        } else
+          lua_pop(old, 1);
       }
       mod_lua::reset_callbacks();
       mod_lua::select_event_state(nullptr, nullptr);

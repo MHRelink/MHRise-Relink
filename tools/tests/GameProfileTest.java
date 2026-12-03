@@ -51,6 +51,7 @@ public final class GameProfileTest {
     }
 
     private static void testProfiles(File base) throws Exception {
+        check(Game.JP_1602.addressFeaturesVerified, "JP launcher flag must match the verified native address profile");
         File root = new File(base, "both");
         exefs(root, "us-exefs", Game.US_1601, Game.US_1601.appId);
         exefs(root, "jp-exefs", Game.JP_1602, Game.JP_1602.appId);

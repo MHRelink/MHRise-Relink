@@ -27,7 +27,7 @@ if [ "$RELEASE" = 1 ]; then
 else
   BUILD_TYPE=RelWithDebInfo BUILD="$BUILD_ROOT/android" DEBUG_FLAG="--debug-mode"
 fi
-STAGE="$BUILD_ROOT/apk"
+STAGE="${APK_STAGE:-$BUILD_ROOT/apk}"
 APK="${APK_OUT:-$BUILD_ROOT/mhriseport.apk}"
 PACKAGE="${PACKAGE:-}"
 # LUA_LAB=1: with the Lua runtime for mods (Lua, Dear ImGui, FreeType and JSON fetched by CMake; the releases have it)
@@ -125,6 +125,8 @@ python3 "$ROOT/tools/apk_notices.py" "$STAGE/assets/licenses" "${NOTICE_ARGS[@]}
 if [ "$LUA_LAB" = 1 ]; then echo 1 > "$STAGE/assets/lua_build"; fi
 # The Citrus curves for Steam saves (SaveData.java)
 cp "$ROOT/android/assets/citrus_curves.bin" "$STAGE/assets/"
+# Shared icon for the two independent wirebug action buttons.
+cp "$ROOT/android/assets/wirebug_action.png" "$STAGE/assets/"
 "$BT/aapt2" compile --dir "$ROOT/android/res" -o "$STAGE/res.zip"
 MANIFEST="$ROOT/android/AndroidManifest.xml" RENAME=()
 if [ -n "$PACKAGE" ]; then

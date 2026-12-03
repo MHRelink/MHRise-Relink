@@ -71,6 +71,45 @@ final class LayoutFiles {
 
     static boolean hasPreset(File filesDir, int slot) { return presetFile(filesDir, slot).isFile(); }
 
+    static String presetName(File filesDir, int slot) {
+        File preset = presetFile(filesDir, slot);
+        File nameFile = new File(preset.getParentFile(), preset.getName().replace(".zip", ".name"));
+        if (!preset.isFile() || !nameFile.isFile()) return null;
+        try {
+            if (Files.size(nameFile.toPath()) > 128) return null;
+            String name = new String(Files.readAllBytes(nameFile.toPath()), StandardCharsets.UTF_8).trim();
+            return name.length() > 24 ? name.substring(0, 24) : name.isEmpty() ? null : name;
+        } catch (IOException ignored) {
+            return null;
+        }
+    }
+
+    static void renamePreset(File filesDir, int slot, String value) throws IOException {
+        File preset = presetFile(filesDir, slot);
+        if (!preset.isFile()) throw new IOException("preset is empty");
+        String name = value == null ? "" : value.trim();
+        if (name.length() > 24) throw new IllegalArgumentException("preset name is too long");
+        File nameFile = new File(preset.getParentFile(), preset.getName().replace(".zip", ".name"));
+        if (name.isEmpty()) {
+            Files.deleteIfExists(nameFile.toPath());
+            return;
+        }
+        File temporary = new File(nameFile.getPath() + ".new");
+        try {
+            try (FileOutputStream out = new FileOutputStream(temporary)) {
+                out.write(name.getBytes(StandardCharsets.UTF_8));
+                out.getFD().sync();
+            }
+            try {
+                Files.move(temporary.toPath(), nameFile.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(temporary.toPath(), nameFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(temporary.toPath());
+        }
+    }
+
     static void savePreset(Controls cfg, File filesDir, int slot) throws IOException {
         File target = presetFile(filesDir, slot);
         File directory = target.getParentFile();

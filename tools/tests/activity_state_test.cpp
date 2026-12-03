@@ -49,4 +49,19 @@ int main() {
         state.update(true, false);
         assert(pending.wait_for(2s) == std::future_status::ready);
     }
+
+    nnsdk::ActivityState network;
+    assert(network.update(false, false));
+    const auto paused = network.active_time();
+    network.keep_running(true);
+    assert(!network.foreground() && network.running());
+    auto online = std::async(std::launch::async, [&] { network.checkpoint(); });
+    assert(online.wait_for(2s) == std::future_status::ready);
+    std::this_thread::sleep_for(5ms);
+    assert(network.active_time() > paused);
+    network.keep_running(false);
+    assert(!network.running());
+    const auto stopped = network.active_time();
+    std::this_thread::sleep_for(5ms);
+    assert(network.active_time() == stopped);
 }
