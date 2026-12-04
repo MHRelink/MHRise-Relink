@@ -185,7 +185,9 @@ class Android131RoutingTest(unittest.TestCase):
         active = method(touch, "private boolean active(")
         self.assertIn("c.combo() && wheelCombo(c) && !editing", active)
         move = method(touch, "case MotionEvent.ACTION_MOVE:")
-        self.assertIn("RiseTouchWheel.commandOrPrimary(primary, command, f.wheelTapSelected)", move)
+        self.assertIn("if (moveWheel(f, e.getEventTime())) continue;", move)
+        self.assertIn("RiseTouchWheel.commandOrPrimary(primary, command, f.wheelTapSelected)",
+                      method(touch, "private boolean moveWheel("))
         release = method(touch, "void releaseAll(")
         for fragment in ["f.gesture.cancel()", "tapInput.cancel()", "f.wheelOwner = null",
                          "f.wheelBranch = -1", "autoZr.reset()"]:
@@ -196,6 +198,20 @@ class Android131RoutingTest(unittest.TestCase):
         self.assertIn("f.buttonCameraCandidate && buttonHeld()", touch)
         self.assertIn("buttonCameraSwipe.up(f.id)", touch)
         self.assertIn("cfg.cameraSwipe && f.gesture.cameraEligible()", method(touch, "case MotionEvent.ACTION_MOVE:"))
+
+    def test_wheel_camera_is_optional_and_reuses_existing_camera_cleanup(self):
+        touch = (JAVA / "TouchPad.java").read_text(encoding="utf-8")
+        move = method(touch, "case MotionEvent.ACTION_MOVE:")
+        self.assertLess(move.index("if (f.wheelTapOwner != null) continue;"), move.index("if (moveWheel("))
+        self.assertLess(move.index("if (moveWheel("), move.index("f.gesture.move("))
+        down = method(touch, "case MotionEvent.ACTION_DOWN:")
+        self.assertIn("cfg.buttonCameraSwipe || (f.wheelOwner != null", down)
+        self.assertIn("cfg.optional().wheelCameraSwipe(wheelIndex(f.wheelOwner))", down)
+        self.assertIn("releaseButtonCamera(f);", method(touch, "case MotionEvent.ACTION_UP:"))
+        self.assertIn("releaseButtonCamera(primary);", method(touch, "private boolean wheelTapDown("))
+        self.assertIn("buttonCameraSwipe.cancel()", method(touch, "void releaseAll("))
+        settings = (JAVA / "SettingsMenu.java").read_text(encoding="utf-8")
+        self.assertIn("cfg.optional().wheelSettings(this, w);", method(settings, "private void buildActionWheels("))
 
     def test_action_wheel_settings_are_compact_under_touch_controls(self):
         settings = (JAVA / "SettingsMenu.java").read_text(encoding="utf-8")

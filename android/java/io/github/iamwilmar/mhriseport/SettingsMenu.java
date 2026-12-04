@@ -1230,6 +1230,7 @@ final class SettingsMenu implements RiseOptionalModules.Menu {
                     tr("Slide from the main button to a branch, or tap an open branch.", "从主键滑向分支，或点按已展开的分支。"),
                     () -> cfg.wheelEnabled[w] ? 1 : 0,
                     v -> { cfg.wheelEnabled[w] = v != 0; build(); });
+            cfg.optional().wheelSettings(this, w);
             for (int branch = 0; branch < Controls.WHEEL_BUTTONS; branch++) {
                 final int b = branch;
                 choice(tr(wheelNames[w] + " · " + directions[b], wheelNames[w] + " · " + directions[b]),

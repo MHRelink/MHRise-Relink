@@ -40,7 +40,9 @@ def main():
     methods = "\n".join(method(touch, signature) for signature in (
         "private int wheelIndex(", "private boolean isWheel(", "private boolean wheelOpen(",
         "private long wheelButton(", "private int wheelBranchAt(", "private boolean wheelTapDown(",
-        "private void press("))
+        "private void press(", "private boolean moveWheel(", "private void releaseButtonCamera(",
+        "private void swipe(", "private static float clamp(", "private boolean buttonHeld()",
+        "private boolean buttonHeld(long"))
     wheel_controls = re.search(r"private static final Ctl\[\] WHEEL_CONTROLS\s*=[^;]+;", touch).group()
     # Keep the scratch array's production name without replacing any routing logic.
     scratch = re.search(r"RiseTouchWheel\.slot\([\s\S]*?,\s*(\w+)\s*\);", methods).group(1)
@@ -60,22 +62,27 @@ final class SystemClock {
 public final class WheelBranchHoldTest {
     static final class Finger {
         int id = -1, dirs, wheelBranch = -1, wheelTapBranch = -1;
-        float x, y;
+        float x, y, x0, y0, lastX, lastY;
+        long down, lastT;
         long mask;
         Ctl ctl, wheelOwner, wheelTapOwner;
-        boolean wheelTapSelected;
+        boolean wheelTapSelected, buttonCameraCandidate, camera;
     }
     static final class Optional {
         boolean retained = true;
+        final boolean[] camera = new boolean[Controls.WHEELS];
         int used = -1;
         boolean wheelOpen(int wheel, long now) { return retained; }
         void wheelUsed(int wheel, long now) { used = wheel; }
+        boolean wheelCameraSwipe(int wheel) { return wheel >= 0 && wheel < camera.length && camera[wheel]; }
+        long controlButtons(Ctl control, int state, long buttons) { return buttons; }
     }
     static final class Config {
         final boolean[] wheelEnabled = new boolean[Controls.WHEELS];
         final int[][] wheelCombo = new int[Controls.WHEELS][Controls.WHEEL_BUTTONS];
         final long[] combo = new long[Controls.COMBOS];
         final boolean[] hold = new boolean[Ctl.values().length];
+        int swipeSpeed = 100;
         final Optional optional = new Optional();
         Optional optional() { return optional; }
         long buttons(Ctl control) { return control == Ctl.X ? Controls.X : control == Ctl.A ? Controls.A : control == Ctl.ZR ? Controls.ZR : 0; }
@@ -88,7 +95,12 @@ public final class WheelBranchHoldTest {
     final long[] wheelOpenedAt = {0, 0, 0};
     final float[] @SCRATCH@ = new float[3];
     final Host host = new Host();
-    boolean visible = true;
+    static final Ctl[] CONTROLS = Ctl.values();
+    final RiseButtonCameraSwipe buttonCameraSwipe = new RiseButtonCameraSwipe();
+    final Runnable cameraStop = () -> {};
+    float rx, ry;
+    int gameState;
+    boolean visible = true, editing;
     int width = 600, height = 400;
     final float[] centerX = {100, 300, 500}, centerY = {200, 200, 200}, radii = {40, 40, 40};
     Ctl primaryHit;
@@ -106,6 +118,8 @@ public final class WheelBranchHoldTest {
     int getHeight() { return height; }
     void scheduleWheelExpiry() {}
     void invalidate() {}
+    void removeCallbacks(Runnable callback) {}
+    void postDelayed(Runnable callback, long delay) { check(delay == 70, "existing camera stop delay"); }
     void stickTo(Finger f) { throw new AssertionError("unexpected stick route"); }
     int dpadDirs(Finger f) { throw new AssertionError("unexpected D-pad route"); }
     long dirMask(int dirs) { throw new AssertionError("unexpected D-pad mask"); }
@@ -119,8 +133,89 @@ public final class WheelBranchHoldTest {
         f.x = slot[0]; f.y = slot[1];
         return f;
     }
+    Finger mainFinger(int finger, Ctl control) {
+        Finger f = fingers[finger];
+        f.id = finger + 1; f.ctl = f.wheelOwner = control;
+        f.x = f.x0 = cx(control); f.y = f.y0 = cy(control); f.down = 1000;
+        press(f, true);
+        f.buttonCameraCandidate = buttonCameraSwipe.down(f.id, buttonHeld(), f.x, f.y, getHeight());
+        return f;
+    }
     static void check(boolean condition, String message) {
         if (!condition) throw new AssertionError(message);
+    }
+    static void cameraRouting() {
+        int[][] directions = {{0, -80}, {80, 0}, {0, 80}, {-80, 0}};
+        for (int wheel = 0; wheel < WHEEL_CONTROLS.length; wheel++) {
+            Ctl control = WHEEL_CONTROLS[wheel];
+            for (int direction = 0; direction < directions.length; direction++) {
+                WheelBranchHoldTest view = new WheelBranchHoldTest();
+                view.cfg.wheelEnabled[wheel] = true;
+                view.cfg.optional.camera[wheel] = true;
+                for (int branch = 0; branch < 4; branch++) view.cfg.wheelCombo[wheel][branch] = 1;
+                Finger main = view.mainFinger(0, control);
+                long primary = view.cfg.buttons(control);
+                main.x += 10;
+                check(view.moveWheel(main, 1010) && !main.camera && main.mask == primary,
+                        "below slop stays on the primary without sliding to another key");
+                main.x = main.x0 + directions[direction][0]; main.y = main.y0 + directions[direction][1];
+                check(view.moveWheel(main, 1050) && main.camera, "enabled primary starts camera in every direction");
+                check(main.mask == primary && main.wheelBranch == -1 && main.wheelOwner == control,
+                        "camera keeps the primary and wheel ownership without emitting a branch");
+                check(view.rx != 0 || view.ry != 0, "real production swipe generates a right-stick axis");
+                view.cfg.optional.camera[wheel] = false;
+                main.x += 2;
+                check(view.moveWheel(main, 1060) && main.camera && main.wheelBranch == -1,
+                        "an active camera gesture retains ownership until release");
+                view.releaseButtonCamera(main);
+                check(!main.camera && !main.buttonCameraCandidate && !view.buttonCameraSwipe.owns(main.id)
+                                && view.rx == 0 && view.ry == 0,
+                        "production UP cleanup releases camera ownership and both axes");
+
+                WheelBranchHoldTest original = new WheelBranchHoldTest();
+                original.cfg.wheelEnabled[wheel] = true;
+                original.cfg.wheelCombo[wheel][direction] = 1;
+                main = original.mainFinger(0, control);
+                main.x += directions[direction][0]; main.y += directions[direction][1];
+                check(original.moveWheel(main, 1050) && !main.camera && main.wheelBranch == direction
+                                && main.mask == (Controls.ZR | Controls.A),
+                        "disabled or absent module preserves all four original drag-to-branch routes");
+            }
+        }
+        for (boolean hold : new boolean[] {false, true}) {
+            WheelBranchHoldTest together = new WheelBranchHoldTest();
+            together.cfg.optional.camera[1] = true;
+            together.cfg.hold[Ctl.X.ordinal()] = hold;
+            Finger main = together.mainFinger(0, Ctl.X);
+            main.x += 35;
+            check(together.moveWheel(main, 1050) && main.camera, "main or latched main starts camera");
+            Finger branch = together.branchFinger(1, 0);
+            check(together.wheelTapDown(branch), "branches remain clickable while the primary turns the camera");
+            check(main.wheelTapSelected && main.mask == 0 && !main.camera && !main.buttonCameraCandidate
+                            && !together.buttonCameraSwipe.owns(main.id) && together.rx == 0 && together.ry == 0,
+                    "branch DOWN immediately stops the primary camera and button");
+            check(branch.mask == (Controls.ZR | Controls.A) && !together.latched[Ctl.X.ordinal()],
+                    "branch output and tap-to-hold suppression remain unchanged");
+            main.x += 40;
+            together.moveWheel(main, 1100);
+            check(main.mask == 0 && !main.camera, "suppressed primary cannot restart its camera after branch selection");
+        }
+        WheelBranchHoldTest multi = new WheelBranchHoldTest();
+        multi.cfg.optional.camera[0] = multi.cfg.optional.camera[1] = true;
+        Finger first = multi.mainFinger(0, Ctl.A), second = multi.mainFinger(1, Ctl.X);
+        first.x += 35; second.x += 35;
+        multi.moveWheel(first, 1050); multi.moveWheel(second, 1050);
+        check(first.camera && !second.camera, "existing camera recognizer allows only one owner");
+        multi.releaseButtonCamera(first);
+        multi.moveWheel(second, 1080);
+        check(second.camera, "another primary can turn the camera after its owner releases");
+        multi.releaseButtonCamera(second);
+        multi.editing = true;
+        check(!multi.moveWheel(first, 1100), "layout editing bypasses runtime wheel gestures");
+        first.wheelOwner = null;
+        multi.editing = false;
+        check(!multi.moveWheel(first, 1100), "ordinary keys and blank-area gestures keep their original path");
+        System.out.println("Production wheel single-button camera routing checks passed.");
     }
     public static void main(String[] args) {
         long command = Controls.ZR | Controls.A;
@@ -222,6 +317,7 @@ public final class WheelBranchHoldTest {
                     "branch hit uses the same slot geometry as drawing: " + branch);
         }
         System.out.println("Production wheel branch DOWN/hold/owner/geometry checks passed.");
+        cameraRouting();
     }
 }
 '''
@@ -235,8 +331,10 @@ public final class WheelBranchHoldTest {
     source.write_text(harness, encoding="utf-8")
     wheel = run / "RiseTouchWheel.java"
     wheel.write_text((JAVA / "RiseTouchWheel.java").read_text(encoding="utf-8"), encoding="utf-8")
+    camera = run / "RiseButtonCameraSwipe.java"
+    camera.write_text((JAVA / "RiseButtonCameraSwipe.java").read_text(encoding="utf-8"), encoding="utf-8")
     subprocess.run([jdk_tool("javac"), "-encoding", "UTF-8", "--release", "11", "-d", str(run),
-                    str(source), str(wheel)], check=True)
+                    str(source), str(wheel), str(camera)], check=True)
     subprocess.run([jdk_tool("java"), "-cp", str(run), "io.github.iamwilmar.mhriseport.WheelBranchHoldTest"], check=True)
 
 

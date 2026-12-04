@@ -68,6 +68,11 @@ public final class RiseOptionalModulesAbsentTest {
                 "Absent modules must preserve wheel branches and other raw masks");
         require(!modules.wirebugControlsEnabled() && !RiseOptionalModules.EMPTY.wirebugControlsEnabled(),
                 "Absent wirebug module must hide all four optional controls");
+        for (int wheel = -1; wheel <= Controls.WHEELS; wheel++) {
+            require(!modules.wheelCameraSwipe(wheel) && !RiseOptionalModules.EMPTY.wheelCameraSwipe(wheel),
+                    "Absent wheel camera module must preserve drag-to-branch routing");
+            modules.wheelSettings(null, wheel);
+        }
         long interaction = Controls.A | Controls.B;
         require(modules.interactionButtons(interaction, rideState, 10000) == interaction,
                 "Absent ride module must preserve original interaction buttons");

@@ -429,6 +429,7 @@ final class TouchPad extends View {
                         primary.mask = 0;
                         primary.wheelBranch = -1;
                         primary.wheelTapSelected = true;
+                        releaseButtonCamera(primary);
                     }
                 cfg.optional().wheelUsed(wheel, SystemClock.uptimeMillis());
                 scheduleWheelExpiry();
@@ -629,7 +630,9 @@ final class TouchPad extends View {
                         f.wheelOwner = f.ctl;
                     }
                     press(f, true);
-                    if (!editing && cfg.buttonCameraSwipe && f.ctl != Ctl.LSTICK && f.ctl != Ctl.RSTICK)
+                    if (!editing && (cfg.buttonCameraSwipe || (f.wheelOwner != null
+                            && cfg.optional().wheelCameraSwipe(wheelIndex(f.wheelOwner))))
+                            && f.ctl != Ctl.LSTICK && f.ctl != Ctl.RSTICK)
                         f.buttonCameraCandidate = buttonCameraSwipe.down(f.id, buttonHeld(), f.x, f.y, getHeight());
                 }
                 break;
@@ -651,16 +654,7 @@ final class TouchPad extends View {
                         continue;
                     }
                     if (f.wheelTapOwner != null) continue;
-                    if (f.wheelOwner != null && !editing) {
-                        int wheel = wheelIndex(f.wheelOwner);
-                        int branch = RiseTouchWheel.branch(f.x - cx(f.wheelOwner), f.y - cy(f.wheelOwner), radius(f.wheelOwner));
-                        if (branch != f.wheelBranch) invalidate();
-                        f.wheelBranch = branch;
-                        long primary = cfg.hold[f.wheelOwner.ordinal()] ? 0 : cfg.buttons(f.wheelOwner);
-                        long command = wheel >= 0 && branch >= 0 ? wheelButton(wheel, branch) : 0;
-                        f.mask = RiseTouchWheel.commandOrPrimary(primary, command, f.wheelTapSelected);
-                        continue;
-                    }
+                    if (moveWheel(f, e.getEventTime())) continue;
                     f.gesture.move(f.x, f.y);
                     if (editing) {
                         if (f.ctl != null) {
@@ -745,13 +739,7 @@ final class TouchPad extends View {
                         long tap = f.gesture.up(e.getX(i), e.getY(i), SystemClock.uptimeMillis(), all, f.camera);
                         if (tap != 0) { tapInput.add(tap, SystemClock.uptimeMillis()); host.tick(); }
                     }
-                    if (f.camera) {
-                        removeCallbacks(cameraStop);
-                        rx = ry = 0;
-                        f.camera = false;
-                    }
-                    buttonCameraSwipe.up(f.id);
-                    f.buttonCameraCandidate = false;
+                    releaseButtonCamera(f);
                     f.gesture.cancel();
                     if (f.wheelOwner != null) {
                         if (!all) cfg.optional().wheelReleased(wheelIndex(f.wheelOwner), SystemClock.uptimeMillis());
@@ -778,6 +766,43 @@ final class TouchPad extends View {
     }
 
     private static float clamp(float v, float lo, float hi) { return Math.max(lo, Math.min(hi, v)); }
+
+    private boolean moveWheel(Finger f, long timeMs) {
+        if (f.wheelOwner == null || editing) return false;
+        int wheel = wheelIndex(f.wheelOwner);
+        long primary = cfg.hold[f.wheelOwner.ordinal()] ? 0 : cfg.buttons(f.wheelOwner);
+        if (f.camera || cfg.optional().wheelCameraSwipe(wheel)) {
+            if (f.wheelBranch != -1) invalidate();
+            f.wheelBranch = -1;
+            f.mask = RiseTouchWheel.commandOrPrimary(primary, 0, f.wheelTapSelected);
+            if (f.wheelTapSelected) return true;
+            if (!f.camera && f.buttonCameraCandidate && buttonHeld()
+                    && buttonCameraSwipe.move(f.id, f.x, f.y)) {
+                f.camera = true;
+                f.lastX = f.x0;
+                f.lastY = f.y0;
+                f.lastT = f.down;
+            }
+            if (f.camera) swipe(f, timeMs);
+            return true;
+        }
+        int branch = RiseTouchWheel.branch(f.x - cx(f.wheelOwner), f.y - cy(f.wheelOwner), radius(f.wheelOwner));
+        if (branch != f.wheelBranch) invalidate();
+        f.wheelBranch = branch;
+        long command = wheel >= 0 && branch >= 0 ? wheelButton(wheel, branch) : 0;
+        f.mask = RiseTouchWheel.commandOrPrimary(primary, command, f.wheelTapSelected);
+        return true;
+    }
+
+    private void releaseButtonCamera(Finger f) {
+        if (f.camera) {
+            removeCallbacks(cameraStop);
+            rx = ry = 0;
+            f.camera = false;
+        }
+        buttonCameraSwipe.up(f.id);
+        f.buttonCameraCandidate = false;
+    }
 
     // Full stick for a drag of about half the screen's height a second (at 100 %), smoothed over a few events
     private void swipe(Finger f, long timeMs) {

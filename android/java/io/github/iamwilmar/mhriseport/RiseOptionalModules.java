@@ -69,6 +69,8 @@ final class RiseOptionalModules {
         boolean standaloneCombosVisible() { return true; }
         boolean wheelGlowEnabled() { return false; }
         int wheelGlowStyle() { return 0; }
+        void wheelSettings(Menu ui, int wheel) {}
+        boolean wheelCameraSwipe(int wheel) { return false; }
         void wheelOpened(int wheel, long now) {}
         void wheelReleased(int wheel, long now) {}
         void wheelUsed(int wheel, long now) {}
@@ -81,7 +83,7 @@ final class RiseOptionalModules {
             "RiseWheelIconsModule", "RiseControllerBindingsModule", "RisePerformanceHudModule",
             "RiseBindlessArraysModule", "RiseMesaCacheModule", "RiseBakedDriverModule", "RiseWheelGlowModule",
             "RiseControlsExportModule", "RiseHudProbeModule", "RisePalamuteRide", "RiseBowStickX", "RiseComboBranchesOnly",
-            "RiseWirebugMode"};
+            "RiseWirebugMode", "RiseWheelCameraSwipe"};
     static final Module ACTION_BARS = loadActionBars();
     static final RiseOptionalModules EMPTY = new RiseOptionalModules();
     private final ArrayList<Module> modules = new ArrayList<>();
@@ -127,6 +129,8 @@ final class RiseOptionalModules {
     }
     int size() { return modules.size(); }
     void settings(Menu ui, int page) { for (Module m : modules) m.settings(ui, page); }
+    void wheelSettings(Menu ui, int wheel) { for (Module m : modules) m.wheelSettings(ui, wheel); }
+    boolean wheelCameraSwipe(int wheel) { for (Module m : modules) if (m.wheelCameraSwipe(wheel)) return true; return false; }
     void exportTo(JSONObject json) throws JSONException { for (Module m : modules) m.exportTo(json); }
     void importFrom(JSONObject json) throws JSONException { if (json != null) for (Module m : modules) m.importFrom(json); }
     void importFrom(JSONObject extensions, JSONObject root) throws JSONException {
