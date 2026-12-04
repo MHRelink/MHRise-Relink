@@ -17,6 +17,10 @@
 
 #include "nnsdk/runtime.h"
 #include "nnsdk/types.h"
+#if __has_include("game_rumble/game_rumble.h")
+#include "game_rumble/game_rumble.h"
+#define RISE_OPTIONAL_RUMBLE 1
+#endif
 
 #define HIDDEN __attribute__((visibility("hidden")))
 
@@ -334,10 +338,15 @@ void VibrationNode::SyncSampleNumber() {
 
 void VibrationNode::Update() {
     std::lock_guard lock(graph_mutex());
+#ifdef RISE_OPTIONAL_RUMBLE
+    rise_rumble::begin();
+#endif
     ++g_sample;
     detail::ListNode& head = all_nodes();
     for (detail::ListNode* n = head.next; n != &head; n = n->next) static_cast<VibrationNode*>(n)->SyncSampleNumber();
-    // Aquí el SDK manda a los mandos lo que dejaron los VibrationTarget: la Flip no tiene dónde.
+#ifdef RISE_OPTIONAL_RUMBLE
+    rise_rumble::commit();
+#endif
 }
 
 // --- VibrationNodeConnection ---
@@ -457,7 +466,12 @@ bool VibrationTarget::IsVibrationDeviceHandleSet() const {
 // Sin handle conserva el último valor, como el SDK. Con handle mezcla; el SDK además lo encola para el mando.
 void VibrationTarget::OnNextSampleRequired(VibrationValue* value, detail::ListNode* inputs) {
     std::lock_guard lock(graph_mutex());
-    if (handle_set_) VibrationMixer::OnNextSampleRequired(value, inputs);
+    if (handle_set_) {
+        VibrationMixer::OnNextSampleRequired(value, inputs);
+#ifdef RISE_OPTIONAL_RUMBLE
+        rise_rumble::target(handle_.storage, value->amplitude_low, value->amplitude_high);
+#endif
+    }
 }
 
 // --- VibrationWriter: el valor que escribe el juego, tal cual ---

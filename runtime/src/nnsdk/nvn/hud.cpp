@@ -26,6 +26,9 @@
 #include "nnsdk/nvn/nvn.h"
 #include "nnsdk/runtime.h"
 #include "nnsdk/ini.h"
+#if __has_include("performance_hud/performance_hud.h")
+#include "performance_hud/performance_hud.h"
+#endif
 
 namespace nvn::hud {
 struct Buffer {
@@ -167,7 +170,11 @@ public:
                 region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
                 region.imageOffset = {kX, kY, 0};
                 region.imageExtent = {bw, bh, 1};
-                overlay_copy(cmd, b, image, region);
+#if __has_include("performance_hud/performance_hud.h")
+                if (!performance_hud::record(uploads.performance, cmd, image, extent, format,
+                        reinterpret_cast<const uint32_t*>(b.data), kStatsW, bw, bh, true, bgra))
+#endif
+                    overlay_copy(cmd, b, image, region);
             }
         } else if (!hidden_ && extent.width >= kX + kW && extent.height >= kY + kH && reserve(uploads.counter, kW, kH)) {
             Buffer& b = *uploads.counter;
@@ -176,7 +183,11 @@ public:
             region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
             region.imageOffset = {kX, kY, 0};
             region.imageExtent = {kW, kH, 1};
-            overlay_copy(cmd, b, image, region);
+#if __has_include("performance_hud/performance_hud.h")
+            if (!performance_hud::record(uploads.performance, cmd, image, extent, format,
+                    reinterpret_cast<const uint32_t*>(b.data), kW, kW, kH, false, bgra))
+#endif
+                overlay_copy(cmd, b, image, region);
         }
         record_panel(uploads, cmd, image, extent, bgra, now);
     }

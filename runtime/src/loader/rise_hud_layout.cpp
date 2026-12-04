@@ -15,7 +15,15 @@
 
 namespace rise_hud_layout {
 namespace {
-std::array<std::atomic<uint64_t>, 6> positions{};
+#if __has_include("ammo_hud_layout/ammo_layout.lua.h")
+constexpr int part_count = 7;
+constexpr char ammo_script[] =
+#include "ammo_hud_layout/ammo_layout.lua.h"
+;
+#else
+constexpr int part_count = 6;
+#endif
+std::array<std::atomic<uint64_t>, part_count> positions{};
 std::atomic<uint64_t> revision{0}, applied_revision{0};
 std::atomic<int64_t> next_check{0};
 std::atomic<bool> started{false};
@@ -43,9 +51,9 @@ constexpr char shortcut_script[] =
 struct Runtime {
     rise::ReadFrame frame;
     std::unique_ptr<lua_State, decltype(&lua_close)> vm{luaL_newstate(), lua_close};
-    int functions[6];
-    bool active[6]{};
-    std::string errors[6];
+    int functions[part_count];
+    bool active[part_count]{};
+    std::string errors[part_count];
     Runtime(const Module &main, rise::Tdb &db, uintptr_t context, uintptr_t manager, uintptr_t base)
         : frame{main, db, context, manager, base} {
         if (!vm) throw std::runtime_error("HUD layout runtime allocation failed");
@@ -64,11 +72,14 @@ struct Runtime {
         load(weapon_scroll_script); functions[3] = luaL_ref(L, LUA_REGISTRYINDEX);
         load(radial_script); functions[4] = luaL_ref(L, LUA_REGISTRYINDEX);
         load(shortcut_script); functions[5] = luaL_ref(L, LUA_REGISTRYINDEX);
+#if __has_include("ammo_hud_layout/ammo_layout.lua.h")
+        load(ammo_script); functions[6] = luaL_ref(L, LUA_REGISTRYINDEX);
+#endif
     }
 };
 }
 void position(int part, float x, float y) {
-    if (part < 0 || part >= 6 || !std::isfinite(x) || !std::isfinite(y) ||
+    if (part < 0 || part >= part_count || !std::isfinite(x) || !std::isfinite(y) ||
         x < -1 || x > 1 || y < -1 || y > 1) return;
     const std::array<float, 2> pair{x == 0 ? 0.f : x, y == 0 ? 0.f : y};
     const auto value = std::bit_cast<uint64_t>(pair);
@@ -86,8 +97,8 @@ void update(const Module &main, rise::Tdb &db, uintptr_t context, uintptr_t mana
     if (!lock.owns_lock()) return;
     struct Guard { bool &flag; Guard(bool &v) : flag(v) { flag = true; } ~Guard() { flag = false; } } entered(updating);
     const auto version = revision.load();
-    std::array<uint64_t, 6> requested{};
-    for (int i = 0; i < 6; ++i) requested[i] = positions[i].load();
+    std::array<uint64_t, part_count> requested{};
+    for (int i = 0; i < part_count; ++i) requested[i] = positions[i].load();
     if (now < next_check.load() && version == applied_revision.load()) return;
     next_check.store(now + 250);
     applied_revision.store(version);
@@ -97,7 +108,7 @@ void update(const Module &main, rise::Tdb &db, uintptr_t context, uintptr_t mana
         auto &r = *runtime;
         r.frame.context = context; r.frame.manager = manager;
         auto *L = r.vm.get();
-        for (int i = 0; i < 6; ++i) {
+        for (int i = 0; i < part_count; ++i) {
             if (!requested[i] && !r.active[i]) continue;
             const auto pair = std::bit_cast<std::array<float, 2>>(requested[i]);
             lua_rawgeti(L, LUA_REGISTRYINDEX, r.functions[i]);
@@ -106,7 +117,7 @@ void update(const Module &main, rise::Tdb &db, uintptr_t context, uintptr_t mana
                 const char *text = lua_tostring(L, -1);
                 const std::string message = text ? text : "Non-string HUD layout error";
                 if (message != r.errors[i]) {
-                    static constexpr const char *names[] = {"map", "items", "wirebug", "weapon scroll", "radial", "shortcut"};
+                    static constexpr const char *names[] = {"map", "items", "wirebug", "weapon scroll", "radial", "shortcut", "ammo"};
                     __android_log_print(ANDROID_LOG_ERROR, "RiseHudLayout", "%s: %s", names[i], message.c_str());
                     r.errors[i] = message;
                 }

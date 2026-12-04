@@ -9,13 +9,19 @@ final class RiseDshGesture {
 
     boolean down(float x, float y, int width, int height, float contentLeft, float contentRight,
                  float density, long time) {
+        return down(x, y, width, height, contentLeft, contentRight, density, time, false);
+    }
+
+    boolean down(float x, float y, int width, int height, float contentLeft, float contentRight,
+                 float density, long time, boolean shortcut) {
         cancel();
         if (width <= 0 || height <= 0 || time < 0 || !Float.isFinite(x) || !Float.isFinite(y)
                 || !Float.isFinite(contentLeft) || !Float.isFinite(contentRight)
                 || !Float.isFinite(density) || density <= 0 || x < 0 || x > width || y < 0 || y > height
                 || contentLeft < 0 || contentRight > width || contentRight <= contentLeft) return false;
         float padRight = contentLeft + (contentRight - contentLeft) * .32f;
-        if (x >= width * .5f) kind = RIGHT;
+        if (shortcut) kind = PAD;
+        else if (x >= width * .5f) kind = RIGHT;
         else if (x >= contentLeft && x < padRight && y > height * .635f) return false;
         else if (x < padRight && y >= height * .165f && y <= height * .635f) kind = PAD;
         else kind = TAP;

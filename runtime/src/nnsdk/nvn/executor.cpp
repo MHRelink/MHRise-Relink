@@ -68,6 +68,9 @@
 #include "nnsdk/nvn/shaders/spirv.h"
 #include "nvn_traductor_huella.h"  // NVN_TRADUCTOR_HUELLA: los registros del precalentado son de este traductor
 #include "nnsdk/ini.h"
+#if __has_include("hud_probe/hud_probe.h")
+#include "hud_probe/hud_probe.h"
+#endif
 
 namespace nvn {
 
@@ -1796,7 +1799,6 @@ private:
     uint64_t prof_barriers_no_order_ = 0;   // perfil: barreras de NVN sin bits de orden (saltadas con barrier_bits)
     bool skip_unordered_barriers_ = false;  // <datos>/barrier_bits
     bool pending_fragments_only_ = false;   // la barrera aplazada solo ordena fragmentos
-    bool fragments_barrier_open_ = false;   // hubo una solo de fragmentos después de la última completa
     uint64_t prof_barriers_fragments_ = 0;  // perfil: barreras que solo ordenaron fragmentos (barrier_bits)
     uint64_t prof_split_storage_ = 0, prof_split_sample_ = 0;  // perfil: por qué se cortó (escribe storage, lee un adjunto)
     // Perfil de cortes (con registro): por qué se cerró cada pase y qué tiene que ver con él el siguiente. Lo dice quien
@@ -5861,7 +5863,6 @@ void Executor::full_barrier(bool fragments_only) {
         // Solo lo de fragmentos: lo de antes sigue sin ordenar con vértices, compute o copias. Por eso gpu_work_ se
         // queda como está: una barrera completa justo detrás no cuenta como vacía para tight_barriers.
         prof_barriers_fragments_++;
-        fragments_barrier_open_ = true;
         constexpr VkPipelineStageFlags kFragments =
             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
             VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
@@ -5869,7 +5870,6 @@ void Executor::full_barrier(bool fragments_only) {
         return;
     }
     gpu_work_ = work_after_pass_ = false;
-    fragments_barrier_open_ = false;
     vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &b, 0,
                          nullptr, 0, nullptr);
 }
@@ -7989,6 +7989,15 @@ bool Executor::pending_shaders_ready() {
 }
 
 void Executor::draw(const cmd::Draw& in) {
+#if __has_include("hud_probe/hud_probe.h")
+    if (hud_probe::state.skip_draw()) {
+        if (frame_ == trace_frame_)
+            NVN_LOG("HUD probe: frame %llu raw draw %llu hidden, primitive %d count %d\n",
+                    static_cast<unsigned long long>(frame_),
+                    static_cast<unsigned long long>(hud_probe::state.index()), in.primitive, in.count);
+        return;
+    }
+#endif
     if (!st_.render_enabled) {
         if (frame_ == trace_frame_) prof_disabled_draws_++;
         return;
@@ -11076,6 +11085,7 @@ void Executor::dispatch(const cmd::Dispatch& v) {
         dispatch_access.stage |= transfer_write.stage;
         dispatch_access.access |= transfer_write.access;
     }
+    // This and the post-dispatch barrier form ALL -> COMPUTE -> ALL, including after a fragment-only NVN barrier.
     sync_memory(cmd_, prior_writes, dispatch_access);
     vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, p);
     vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, l.pipeline, 0, 1, &set, 0, nullptr);
@@ -11097,9 +11107,6 @@ void Executor::dispatch(const cmd::Dispatch& v) {
             if (b.tex) fprintf(loading_log_, "  compute_source binding=%u kind=%u write=%u serial=%llu\n",
                                b.r->binding,unsigned(b.r->kind),unsigned(b.r->is_written),(unsigned long long)b.tex->serial);
     }
-    // Un compute tras una barrera que solo ordenó fragmentos: lo dibujado antes puede no haber acabado todavía. No
-    // sabemos si el juego cuenta con eso para un compute; por si acaso, la completa.
-    if (fragments_barrier_open_) full_barrier();
     if (gpu_groups)
         vkCmdDispatchIndirect(cmd_, gpu_groups, gpu_groups_offset);
     else
@@ -12424,6 +12431,9 @@ void Executor::profile_frame() {
 
 void Executor::dump_frame(Texture* presented) {
     std::lock_guard lock(g_mutex);
+#if __has_include("hud_probe/hud_probe.h")
+    hud_probe::end_frame(frame_);
+#endif
     if (frame_ == trace_frame_ && ready_) {
         std::string f = std::to_string(frame_);
         if (presented) dump(*presented, "f" + f + "_ventana");

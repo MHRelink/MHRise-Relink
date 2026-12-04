@@ -3,7 +3,11 @@
 struct Module;
 namespace rise { struct Tdb; }
 namespace rise_touch {
-enum State : unsigned { Menu = 1, HuntHud = 2, CanRun = 4, ItemPouch = 16, Village = 32 };
+enum State : unsigned {
+    Menu = 1, HuntHud = 2, CanRun = 4, ItemPouch = 16, Village = 32, Loading = 64,
+    RunR = 128, RunZr = 256, Bow = 512,
+    BowChargeR = 1024, BowChargeX = 2048, BowChargeZr = 4096
+};
 void update(const Module &, rise::Tdb &, uintptr_t context, uintptr_t manager, uintptr_t encoded_base);
 unsigned state();
 bool radial_geometry(float out[5]);

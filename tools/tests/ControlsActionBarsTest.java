@@ -200,6 +200,55 @@ public final class ControlsActionBarsTest {
                 loaded.place[wirebugB][0] == Controls.HOME[wirebugB][0] &&
                 loaded.place[wirebugB][1] == Controls.HOME[wirebugB][1],
                 "old saved bars initialize newly added wirebug controls");
+        int run = Controls.Ctl.AUTO_RUN_R.ordinal();
+        check(run == Controls.Ctl.PALAMUTE.ordinal() + 1 && !Controls.isButton(Controls.Ctl.AUTO_RUN_R)
+                        && cfg.buttons(Controls.Ctl.AUTO_RUN_R) == 0,
+                "run switch appends a layout slot without becoming a game button");
+        loaded.place[run][0] = .18f;
+        loaded.place[run][1] = .72f;
+        loaded.shown[run] = false;
+        loaded.icon[run] = 5;
+        loaded.label[run] = "奔跑开关";
+        String runLayout = snapshot(loaded);
+        loaded.place[run][0] = .8f;
+        loaded.shown[run] = true;
+        loaded.icon[run] = 0;
+        call(loaded, "applyActionBarLayout", new Class<?>[] {String.class}, runLayout);
+        check(loaded.place[run][0] == .18f && loaded.place[run][1] == .72f && !loaded.shown[run]
+                        && loaded.icon[run] == 5 && "奔跑开关".equals(loaded.label[run]),
+                "run control location, visibility, icon and label round-trip through layouts");
+        call(loaded, "applyActionBarLayout", new Class<?>[] {String.class},
+                "A:0.7,0.46,1,1,0,0,0,100,0,100,0;");
+        check(Arrays.equals(loaded.place[run], Controls.HOME[run]) && loaded.shown[run]
+                        && loaded.icon[run] == 0 && loaded.label[run] == null,
+                "older bars initialize run switch instead of inheriting another bar's position");
+        int ammo = Controls.Ctl.HUD_AMMO.ordinal();
+        loaded.place[ammo][0] = .3f;
+        loaded.place[ammo][1] = .4f;
+        String ammoLayout = snapshot(loaded);
+        loaded.place[ammo][0] = .8f;
+        call(loaded, "applyActionBarLayout", new Class<?>[] {String.class}, ammoLayout);
+        check(loaded.place[ammo][0] == .3f && loaded.place[ammo][1] == .4f,
+                "ammo HUD position round-trips through action bar layouts");
+        call(loaded, "applyActionBarLayout", new Class<?>[] {String.class},
+                "A:0.7,0.46,1,1,0,0,0,100,0,100,0;");
+        check(Arrays.equals(loaded.place[ammo], Controls.HOME[ammo]),
+                "old saved bars restore the ammo HUD game position");
+        Method merge = Controls.class.getDeclaredMethod("appendBindings", long[].class, long[].class, boolean.class);
+        merge.setAccessible(true);
+        long[] baseBindings = {Controls.L, Controls.B, Controls.L | Controls.R, Controls.X};
+        long[] independent = {Controls.L | Controls.R | Controls.ZL, Controls.A, Controls.ZR, Controls.Y};
+        long[] merged = (long[]) merge.invoke(null, baseBindings, independent, true);
+        check(Arrays.equals(merged, new long[] {Controls.L | Controls.R | Controls.ZL, Controls.A,
+                Controls.L | Controls.R, Controls.X, Controls.ZR, Controls.Y, Controls.L, Controls.B}),
+                "independent and touch bindings share specificity ordering without remapping their outputs");
+        check(baseBindings[0] == Controls.L && independent[0] == (Controls.L | Controls.R | Controls.ZL), "binding merge leaves source slots unchanged");
+        check(Arrays.equals((long[]) merge.invoke(null, new long[] {96, Controls.B}, new long[] {96, Controls.A}, false),
+                new long[] {96, Controls.A}), "explicit independent key mapping takes priority without merging unrelated outputs");
+        check(LayoutFiles.optionalPath("scene_layout/village/A.png") && LayoutFiles.optionalPath("wheel_icons/ZL_3.png"),
+                "known module assets fit the archive path contract");
+        for (String path : new String[] {"../A.png", "/A.png", "wheel_icons//A.png", "C:/A.png", "wheel_icons/A.jpg", "wheel_icons/../A.png"})
+            check(!LayoutFiles.optionalPath(path), "module archive rejects unsafe or unexpected paths: " + path);
         System.out.println("Controls action-bar persistence tests passed.");
     }
 }

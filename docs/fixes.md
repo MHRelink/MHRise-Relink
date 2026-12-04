@@ -5,6 +5,12 @@ where one exists, so the old behaviour can be compared.
 
 ## Graphics
 
+**Redundant full GPU barrier before compute with `barrier_bits`.** Each dispatch already orders prior writes into
+compute and its results into all later accesses. A fragment-only NVN barrier additionally triggered an ALL → ALL
+barrier between those dependencies. That fallback is removed; the compute dependencies and Adreno's 4-byte fills
+stay in place. This also keeps the dispatch marked as GPU work for the opt-in empty-barrier filter. Image quality,
+frame limits and driver workaround defaults are unchanged; device performance gains still need measurement.
+
 **Dotted black lines along the floor's triangle edges** (every GPU, worst on Adreno).
 The main scenery pixel shaders compute their own derivatives with `SHFL.BFLY` by 1 and 2. Eden translated those to
 `OpGroupNonUniformShuffleXor`, which Vulkan doesn't guarantee to run for helper invocations, so pixels on triangle
@@ -120,6 +126,12 @@ mixed each time. It's now one continuous queue (`audio_cola.h`).
 
 ## Input, setup and multiplayer
 
+- **Palamute button now follows the actual 141 control (2026-12-04).** Replaced the ride-specific
+  Lua/JNI/ActionSlider request with the 141 blue-dog picture and hold-A/release input in the independent
+  `modules/palamute_ride` directory. The existing PALAMUTE layout slot stays editable; the button is available
+  with a sheathed weapon in both village and quests. Ordinary village touch A remains limited to 100ms.
+  Deleting that one directory and rebuilding removes the feature without changing other modules. Existing
+  APK files are retained; in-game riding has not been verified on a device.
 - **Two copies on one phone couldn't join each other.** They shared a console user and a UDP port. Now each data
   folder is its own user (`user_id.txt`); a busy port makes the second copy bind its own and map it (`ldn_net`).
 - **Touch layout sometimes not saved.** It now saves when editing finishes and again with `commit()` when the app

@@ -28,6 +28,9 @@
 #include "nnsdk/nvn/objects.h"
 #include "nnsdk/runtime.h"
 #include "nnsdk/graphics_profile.h"
+#if __has_include("performance_hud/performance_hud.h")
+#include "performance_hud/performance_hud.h"
+#endif
 
 namespace {
 
@@ -169,6 +172,9 @@ void destroy_swapchain(nvn::Window& w) {
     if (!c) return;
     for (auto& image : w.images) {
         if (image.pending) vkWaitForFences(c->device, 1, &image.released, VK_TRUE, UINT64_MAX);
+#if __has_include("performance_hud/performance_hud.h")
+        nvn::performance_hud::retire_image(image.image);
+#endif
         vkDestroyFence(c->device, image.released, nullptr);
         vkDestroySemaphore(c->device, image.ready, nullptr);
     }

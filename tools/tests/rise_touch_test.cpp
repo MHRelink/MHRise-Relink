@@ -75,6 +75,9 @@ int main() {
         assert(read_state()==0) -- Missing status fails closed without breaking ordinary touch state.
         game.getStatus=function(s) return s.status end
         game.status=2; hunter.drawn=false; gui.hud=true
+        local saved_hunter=hunter
+        hunter=nil; assert(read_state()==65) -- Loading has its own bit; real menus above remain MENU only.
+        hunter=saved_hunter; assert(read_state()==6)
     )lua");
     run(L,
 #include "loader/rise_hud_transform.lua.h"

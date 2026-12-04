@@ -1,0 +1,79 @@
+param(
+    [string]$Out = 'D:/Temp/Codex/mhrise-optional-20261204/java-no-modules',
+    [string]$Jdk = $env:JAVA_HOME,
+    [string]$AndroidJar = 'C:/Users/a9726/AppData/Local/Android/Sdk/platforms/android-33/android.jar',
+    [string]$ArchiveJar = ''
+)
+$ErrorActionPreference = 'Stop'
+$root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
+$Out = [IO.Path]::GetFullPath($Out)
+if ([IO.Path]::GetPathRoot($Out) -ne 'D:\') { throw 'Test output must stay on D:.' }
+if (-not $ArchiveJar) { $ArchiveJar = Join-Path $root 'build/apk/mod-archive.jar' }
+if (-not $Jdk) { throw 'Set JAVA_HOME or pass -Jdk.' }
+$javac = Join-Path $Jdk 'bin/javac.exe'
+$java = Join-Path $Jdk 'bin/java.exe'
+foreach ($path in @($javac, $java, $AndroidJar, $ArchiveJar)) {
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Required existing dependency missing: $path" }
+}
+
+# Every run gets new class directories so a removed module can never survive as an old .class.
+$run = Join-Path $Out ('run-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 6))
+New-Item -ItemType Directory -Force -Path $run | Out-Null
+$oldTemp, $oldTmp = $env:TEMP, $env:TMP
+$env:TEMP = $run
+$env:TMP = $run
+$utf8 = New-Object Text.UTF8Encoding($false)
+$core = @(Get-ChildItem -LiteralPath (Join-Path $root 'android/java') -Filter '*.java' -Recurse |
+    Where-Object { $_.FullName -notmatch '[/\\]tests[/\\]' } | ForEach-Object { $_.FullName })
+$directories = @(Get-ChildItem -LiteralPath (Join-Path $root 'modules') -Directory | Sort-Object Name)
+$moduleSources = @{}
+foreach ($directory in $directories) {
+    $moduleSources[$directory.Name] = @(Get-ChildItem -LiteralPath $directory.FullName -Filter '*.java' -Recurse |
+        Where-Object { $_.FullName -notmatch '[/\\]tests[/\\]' } | ForEach-Object { $_.FullName })
+}
+if ($core.Count -eq 0 -or $directories.Count -eq 0) { throw 'Core and optional module sources must both exist.' }
+$scenarios = @([pscustomobject]@{ name = 'baseline'; excluded = @() })
+$scenarios += @($directories | ForEach-Object { [pscustomobject]@{ name = ('without-' + $_.Name); excluded = @($_.Name) } })
+$scenarios += [pscustomobject]@{ name = 'without-all'; excluded = @($directories.Name) }
+$results = @()
+try {
+    foreach ($scenario in $scenarios) {
+        $caseOut = Join-Path $run $scenario.name
+        $classes = Join-Path $caseOut 'classes'
+        New-Item -ItemType Directory -Force -Path $classes | Out-Null
+        $sources = @($core)
+        foreach ($directory in $directories) {
+            if ($directory.Name -notin $scenario.excluded) { $sources += $moduleSources[$directory.Name] }
+        }
+        $sources += Join-Path $PSScriptRoot 'RiseHudEditorTest.java'
+        if ($scenario.name -eq 'without-all') { $sources += Join-Path $PSScriptRoot 'RiseOptionalModulesAbsentTest.java' }
+        $argFile = Join-Path $caseOut 'javac.args'
+        $classpath = $AndroidJar + ';' + $ArchiveJar
+        $arguments = @('-encoding', 'UTF-8', '-cp', ('"' + $classpath.Replace('\', '/') + '"'), '-d', ('"' + $classes.Replace('\', '/') + '"'))
+        $arguments += @($sources | ForEach-Object { '"' + $_.Replace('\', '/') + '"' })
+        [IO.File]::WriteAllLines($argFile, [string[]]$arguments, $utf8)
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        & $javac "@$argFile" *> (Join-Path $caseOut 'javac.log')
+        $exitCode = $LASTEXITCODE
+        $watch.Stop()
+        $record = [ordered]@{ name = $scenario.name; excluded = @($scenario.excluded); sources = $sources.Count; compileExit = $exitCode; seconds = [Math]::Round($watch.Elapsed.TotalSeconds, 2); directory = $caseOut }
+        if ($exitCode -eq 0) {
+            & $java -cp ($classes + ';' + $classpath) 'io.github.iamwilmar.mhriseport.RiseHudEditorTest' *> (Join-Path $caseOut 'hud-editor.log')
+            $record.hudExit = $LASTEXITCODE
+        }
+        if ($exitCode -eq 0 -and $scenario.name -eq 'without-all') {
+            & $java -cp ($classes + ';' + $classpath) 'io.github.iamwilmar.mhriseport.RiseOptionalModulesAbsentTest' *> (Join-Path $caseOut 'bridge.log')
+            $record.bridgeExit = $LASTEXITCODE
+        }
+        $results += [pscustomobject]$record
+        Write-Output ($scenario.name + ': compile=' + $exitCode + ', sources=' + $sources.Count)
+        [ordered]@{ run = $run; modules = @($directories.Name); scenarios = @($results) } |
+            ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $Out 'results.json') -Encoding UTF8
+    }
+} finally {
+    $env:TEMP = $oldTemp
+    $env:TMP = $oldTmp
+}
+$failed = @($results | Where-Object { $_.compileExit -ne 0 -or ($_.PSObject.Properties.Name -contains 'bridgeExit' -and $_.bridgeExit -ne 0) -or ($_.PSObject.Properties.Name -contains 'hudExit' -and $_.hudExit -ne 0) })
+if ($failed.Count -gt 0) { throw ('Optional module removal checks failed: ' + (($failed | ForEach-Object { $_.name }) -join ', ')) }
+Write-Output ('All ' + $results.Count + ' Java removal scenarios passed. Evidence: ' + (Join-Path $Out 'results.json'))

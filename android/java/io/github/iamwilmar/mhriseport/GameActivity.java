@@ -43,8 +43,6 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
     @Override public int gameTouchState() { return nativeTouchState(); }
     static native boolean nativeRadialGeometry(float[] out);
     @Override public boolean radialGeometry(float[] out) { return nativeRadialGeometry(out); }
-    static native void nativePalamuteRide(boolean request);
-    @Override public void ridePalamute(boolean request) { nativePalamuteRide(request); }
     @Override public void hudPosition(int part, float x, float y) { nativeHudPosition(part, x, y); }
     static native void nativeMenuPoint(int action, float x, float y);
     @Override public void menuPoint(int action, float x, float y) { nativeMenuPoint(action, x, y); }
@@ -241,6 +239,7 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
     @Override
     protected void onCreate(Bundle state) {
         noteLastExit();  // (before the game starts and opens its log)
+        RiseOptionalModules.prepareLaunch(this);
         super.onCreate(state);
         ModFiles.restoreSharedRoot(getFilesDir(), SettingsMenu.gameFolder(this));
         // Expand into the cutout (Settings → Display): the game's window over the strip beside the camera too
@@ -298,6 +297,7 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
     @Override
     public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
+        if (controls != null) controls.optional().foreground(resumed && focused);
         if (focused) hideSystemBars();
     }
 
@@ -401,6 +401,7 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
         setLanDiscoveryActive(true);
         if (pad != null) pad.setInputActive(true);
         resumed = true;
+        if (controls != null) controls.optional().foreground(hasWindowFocus());
         RuntimeLifecycle.update(true, false);
         if (modUi != null) modUi.onResume();
         watchThermals(true);
@@ -412,6 +413,7 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
         setLanDiscoveryActive(false);
         if (modUi != null) modUi.onPause();
         resumed = false;
+        if (controls != null) controls.optional().foreground(false);
         watchThermals(false);
         applyTurbo(false);
         if (pad != null) pad.setInputActive(false);
@@ -506,6 +508,7 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
 
     @Override
     protected void onDestroy() {
+        if (controls != null) controls.optional().close();
         // NativeActivity will tear down the runtime. Let parked threads finish cleanup with audio paused.
         RuntimeLifecycle.update(false, true);
         if (inputs != null) inputs.unregisterInputDeviceListener(padListener);
@@ -663,8 +666,22 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
     private static final int IMPORT_SHADERS = 55, QUEST_FILES = 56, QUEST_FOLDER = 57;
     private Controls.Ctl imageFor;      // the control a picked image goes to
     private Runnable afterPick;         // the menu or the editor's dialog, shown again
+    private java.util.function.Consumer<android.graphics.Bitmap> optionalImage;
+
+    // Called by the native rumble bridge on the foreground thread.
+    public void rumble(float left, float right) {
+        if (controls != null) controls.optional().rumble(left, right);
+    }
+
+    void pickImage(java.util.function.Consumer<android.graphics.Bitmap> callback) {
+        imageFor = null;
+        optionalImage = callback;
+        afterPick = () -> new SettingsMenu(this, controls).show();
+        start(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), PICK_IMAGE);
+    }
 
     void pickImage(Controls.Ctl c, Runnable after) {
+        optionalImage = null;
         imageFor = c;
         afterPick = after;
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*");
@@ -957,9 +974,11 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
                 }
             }, "SaveExport").start();
         } else if (request == PICK_IMAGE) {
-            if (uri != null && imageFor != null) {
+            if (uri != null && (imageFor != null || optionalImage != null)) {
                 try {
-                    controls.setImage(imageFor, LayoutFiles.readImage(getContentResolver(), uri));
+                    android.graphics.Bitmap bitmap = LayoutFiles.readImage(getContentResolver(), uri);
+                    if (optionalImage != null) optionalImage.accept(bitmap);
+                    else controls.setImage(imageFor, bitmap);
                 } catch (java.io.IOException | RuntimeException e) {
                     Toast.makeText(this, "Couldn't use that image: " + e.getMessage(), Toast.LENGTH_LONG).show();
                 }
@@ -967,6 +986,7 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
             }
             Runnable after = afterPick;
             imageFor = null;
+            optionalImage = null;
             afterPick = null;
             if (after != null) after.run();
         } else if ((request == EXPORT_LAYOUT || request == IMPORT_LAYOUT) && uri != null) {

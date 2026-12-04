@@ -37,6 +37,9 @@
 #include "nnsdk/nvn/spirv_cache.h"
 #include "nnsdk/nvn/shader_pack.h"
 #include "nnsdk/nvn/shadow_control.h"
+#if __has_include("bindless_arrays/bindless_arrays.h")
+#include "bindless_arrays/bindless_arrays.h"
+#endif
 #include "nvn_shader.h"
 #include "nvn_traductor_huella.h"  // NVN_TRADUCTOR_HUELLA (la genera runtime/recompiler/CMakeLists.txt)
 
@@ -472,9 +475,21 @@ bool translate_stage(nvn::ProgramStage& out, uint64_t previous_stores = ~0ull, i
         options.nonuniform_indexing = c->nonuniform_sampled && !NVN_FLAG("no_nonuniform");
         options.multi_viewport = c->multi_viewport;
     }
-    // Shadow samplers use the bindless translation path on this port. Both are chosen at shader translation time.
+#if __has_include("bindless_arrays/bindless_arrays.h")
+    static const bool use_bindless = [] {
+        nvn::VkContext* context = nvn::vk();
+        const bool proprietary = context && context->props.vendorID == 0x5143 && !mesa_driver();
+        const bool enabled = nvn::bindless_arrays::enabled(NVN_FLAG("bindless_arrays"),
+                NVN_FLAG("no_bindless_arrays"), proprietary, context ? context->props.deviceName : nullptr);
+        NVN_LOG("texture arrays (independent of shadows): %s\n", enabled ? "on" : "off");
+        return enabled;
+    }();
+    options.bindless_arrays = use_bindless;
+#else
+    // Removing the optional module restores the original translation choice.
     static const bool shadow_bindless = nvn::shadow_control::bindless_arrays(NVN_FLAG("no_shadows"));
     options.bindless_arrays = shadow_bindless;
+#endif
     // Memoria compartida privada de cada invocación (spill del compilador de NVN) a memoria local: el skinning de la cara
     // (793657b4f1e65631) salía NaN en el Adreno con esos stores a Workgroup en los casos de su switch.
     // <datos>/no_private_shared al traducir (al arrancar): se queda en Workgroup, como antes.

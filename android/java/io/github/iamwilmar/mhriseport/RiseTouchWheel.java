@@ -13,11 +13,21 @@ final class RiseTouchWheel {
         return dy < 0 ? 0 : 2;
     }
 
-    static int tapBranch(float dx, float dy, float radius) {
-        double distance = Math.hypot(dx, dy);
-        if (!Double.isFinite(distance) || !Float.isFinite(radius) || radius <= 0
-                || distance < radius * .85 || distance > radius * 1.75) return -1;
-        return branch(dx, dy, radius);
+    // Reference 141 geometry, shared by drawing and touch hit-testing throughout the animation.
+    static void slot(float x, float y, float radius, int branch, float width, float height,
+                     float ease, float[] out) {
+        float distance = radius * 1.7f, size = radius * .72f, margin = size + 8f;
+        float sx = x + (branch == 1 ? distance : branch == 3 ? -distance : 0);
+        float sy = y + (branch == 2 ? distance : branch == 0 ? -distance : 0);
+        sx = Math.max(margin, Math.min(width - margin, sx));
+        sy = Math.max(margin, Math.min(height - margin, sy));
+        out[0] = x + (sx - x) * (.35f + .65f * ease);
+        out[1] = y + (sy - y) * (.35f + .65f * ease);
+        out[2] = size * (.6f + .4f * ease);
+    }
+
+    static boolean contains(float x, float y, float[] slot) {
+        return slot[2] > 0 && Math.hypot(x - slot[0], y - slot[1]) <= slot[2];
     }
 
     static long button(int[] mapping, int branch, long[] combos) {
@@ -28,7 +38,7 @@ final class RiseTouchWheel {
     }
 
     static long commandOrPrimary(long primary, long command, boolean tapSelected) {
-        return command != 0 ? command : tapSelected ? 0 : primary;
+        return tapSelected ? 0 : command != 0 ? command : primary;
     }
 
 }

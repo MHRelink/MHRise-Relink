@@ -1,5 +1,5 @@
 param(
-    [string]$Out = (Join-Path $env:TEMP 'rise-touch-modules'),
+    [string]$Out = 'D:/Temp/Codex/rise-touch-modules',
     [string]$Jdk = $env:JAVA_HOME,
     [string]$Sdk = $env:ANDROID_SDK_ROOT
 )
@@ -15,18 +15,46 @@ try {
     function Check([string]$what) { if ($LASTEXITCODE -ne 0) { throw "$what failed ($LASTEXITCODE)" } }
     $src = "$root/android/java/io/github/iamwilmar/mhriseport"
     $jar = "$Sdk/platforms/android-33/android.jar"
-    $classes = @('Controls', 'RiseGameState', 'RisePalamuteRide', 'RiseRadialTouch', 'RiseDshGesture', 'RiseItemPouchTouch', 'RiseAutoZr', 'RiseTouchWheel', 'RiseMenuPointerTouch', 'RiseButtonCameraSwipe', 'RiseButtonPulse',
-        'RiseFloatingStick', 'RiseDpadToggle', 'RiseMapLayout', 'RiseItemBarLayout', 'RiseWirebugLayout',
-        'RiseWeaponScrollLayout', 'RiseRadialLayout', 'RiseShortcutLayout', 'RiseHudEditor', 'RiseThermalBoost', 'RiseTouchOutput', 'LayoutFiles') |
-        ForEach-Object { "$src/$_.java" }
-    & "$Jdk/bin/javac.exe" -encoding UTF-8 -cp $jar -d "$Out/java" @classes "$PSScriptRoot/RiseDshGestureTest.java" "$PSScriptRoot/RiseTouchModulesTest.java" "$PSScriptRoot/ControlsActionBarsTest.java" "$PSScriptRoot/RisePalamuteRideTest.java" "$PSScriptRoot/RiseRadialTouchTest.java" "$PSScriptRoot/RiseHudEditorTest.java"
+    $archiveJar = "$root/build/apk/mod-archive.jar"
+    if (-not (Test-Path -LiteralPath $archiveJar)) {
+        & python "$root/tools/mod_archive_dependency.py" $Out
+        Check 'Archive dependency'
+        $archiveJar = "$Out/mod-archive.jar"
+    }
+    $classes = @(Get-ChildItem -LiteralPath "$root/android/java" -Filter '*.java' -Recurse | ForEach-Object { $_.FullName })
+    $moduleTests = @()
+    if (Test-Path -LiteralPath "$root/modules") {
+        $moduleJava = @(Get-ChildItem -LiteralPath "$root/modules" -Filter '*.java' -Recurse)
+        $classes += @($moduleJava | Where-Object { $_.FullName -notmatch '[/\\]tests[/\\]' } | ForEach-Object { $_.FullName })
+        $moduleTests = @($moduleJava | Where-Object { $_.FullName -match '[/\\]tests[/\\]' -and $_.Name -like '*Test.java' })
+    }
+    $tests = @('RiseDshGestureTest', 'RiseTouchModulesTest', 'ControlsActionBarsTest', 'RiseRadialTouchTest', 'RiseHudEditorTest')
+    $optionalTests = [ordered]@{
+        RiseWheelRetentionTest = @('wheel_retention/RiseWheelRetention.java')
+        RiseMotionRumbleTest = @('gyro_motion/RiseGyroMotionModule.java', 'game_rumble/RiseGameRumbleModule.java')
+    }
+    foreach ($entry in $optionalTests.GetEnumerator()) {
+        $available = Test-Path -LiteralPath "$PSScriptRoot/$($entry.Key).java"
+        foreach ($source in $entry.Value) { $available = $available -and (Test-Path -LiteralPath "$root/modules/$source") }
+        if ($available) { $tests += $entry.Key }
+    }
+    $testSources = @($tests | ForEach-Object { "$PSScriptRoot/$_.java" })
+    $testSources += @($moduleTests | ForEach-Object { $_.FullName })
+    $tests += @($moduleTests | ForEach-Object { $_.BaseName })
+    & "$Jdk/bin/javac.exe" -encoding UTF-8 -cp "$jar;$archiveJar" -d "$Out/java" @classes @testSources
     Check 'Java compile'
-    foreach ($test in @('RiseDshGestureTest', 'RiseTouchModulesTest', 'ControlsActionBarsTest', 'RisePalamuteRideTest', 'RiseRadialTouchTest', 'RiseHudEditorTest')) {
-        & "$Jdk/bin/java.exe" -cp "$Out/java;$jar" "io.github.iamwilmar.mhriseport.$test"
+    foreach ($test in $tests) {
+        & "$Jdk/bin/java.exe" -cp "$Out/java;$jar;$archiveJar" "io.github.iamwilmar.mhriseport.$test"
         Check $test
     }
+    & python "$PSScriptRoot/apk131_android_routing_test.py"
+    Check 'Android routing tests'
+    & python "$PSScriptRoot/wheel_branch_hold_test.py" "$Out/wheel-branch-hold"
+    Check 'Wheel branch DOWN and hold tests'
     & python "$PSScriptRoot/rise_weapon_scroll_layout_test.py"
     Check 'HUD layout and radial dispatch tests'
+    & python "$PSScriptRoot/hud_edit_viewport_test.py"
+    Check 'HUD game viewport tests'
     & cl.exe /nologo /std:c++20 /EHsc /I "$root/runtime/src" "$PSScriptRoot/back_key_policy_test.cpp" "/Fo$Out/" "/Fe$Out/back_key_policy_test.exe"
     Check 'Back key policy compile'
     & "$Out/back_key_policy_test.exe"; Check 'Back key policy test'
@@ -35,9 +63,28 @@ try {
     & cl.exe /nologo /std:c++20 /EHsc /I "$root/runtime/src" /I "$Out/include" "$PSScriptRoot/mhgu_display_test.cpp" "$root/runtime/src/nnsdk/nvn/mhgu_display.cpp" "$root/runtime/src/nnsdk/nvn/sampler_compat.cpp" "$root/runtime/src/nnsdk/nvn/depth_bias_compat.cpp" "/Fo$Out/" "/Fe$Out/mhgu_display_test.exe"
     Check 'Display test compile'
     & "$Out/mhgu_display_test.exe"; Check 'Display test'
+    & python "$PSScriptRoot/executor_sync_routing_test.py"
+    Check 'Executor synchronization routing tests'
+    & cl.exe /nologo /utf-8 /std:c++20 /EHsc /I "$root/runtime/src" /I "$root/runtime/recompiler" /I "$root/runtime/external/volk" /I "$Out/include" "$PSScriptRoot/dispatch_sync_test.cpp" "/Fo$Out/" "/Fe$Out/dispatch_sync_test.exe"
+    Check 'Dispatch synchronization compile'
+    & "$Out/dispatch_sync_test.exe"; Check 'Dispatch synchronization test'
     & cl.exe /nologo /std:c++20 /EHsc /I "$root/runtime/src" "$PSScriptRoot/game_profile_test.cpp" "/Fo$Out/" "/Fe$Out/game_profile_test.exe"
     Check 'Game profile compile'
     & "$Out/game_profile_test.exe"; Check 'Game profile test'
+    foreach ($test in @('optional_graphics_test', 'optional_overlay_test')) {
+        if (-not (Test-Path -LiteralPath "$PSScriptRoot/$test.cpp")) { continue }
+        & cl.exe /nologo /std:c++20 /EHsc /I "$root/modules" "$PSScriptRoot/$test.cpp" "/Fo$Out/" "/Fe$Out/$test.exe"
+        Check "$test compile"
+        & "$Out/$test.exe" "$Out/$test"
+        Check $test
+    }
+    if ((Test-Path -LiteralPath "$root/modules/gyro_motion/motion.cpp") -and
+            (Test-Path -LiteralPath "$root/modules/game_rumble/game_rumble.cpp")) {
+        & cl.exe /nologo /std:c++20 /EHsc /I "$root/modules" "$PSScriptRoot/optional_motion_rumble_test.cpp" "$root/modules/gyro_motion/motion.cpp" "$root/modules/game_rumble/game_rumble.cpp" "/Fo$Out/" "/Fe$Out/optional_motion_rumble_test.exe"
+        Check 'Optional motion and game rumble compile'
+        & "$Out/optional_motion_rumble_test.exe"
+        Check 'Optional motion and game rumble test'
+    }
     $lua = "$root/build/android-release-Ninja/_deps/lua54-src/src"
     if (-not (Test-Path -LiteralPath $lua)) { $lua = "$root/build/android-release/_deps/lua54-src/src" }
     $sources = Get-ChildItem -LiteralPath $lua -Filter '*.c' | Where-Object { $_.Name -notin @('lua.c', 'luac.c') } | ForEach-Object { $_.FullName }
@@ -51,10 +98,18 @@ try {
     Check 'Host Lua interpreter'
     & "$Out/lua.exe" "$PSScriptRoot/rise_radial_touch_test.lua" "$root/runtime/src/loader/rise_radial_touch.lua.h"
     Check 'Radial geometry tests'
-    & cl.exe /nologo /std:c++20 /EHsc /I "$root/runtime/src" /I $lua "$PSScriptRoot/rise_palamute_ride_test.cpp" "$root/runtime/src/loader/rise_palamute_ride.cpp" "$Out/lua-host.lib" "/Fo$Out/" "/Fe$Out/rise_palamute_ride_test.exe"
-    Check 'Palamute action tests compile'
-    & "$Out/rise_palamute_ride_test.exe"
-    Check 'Palamute action tests'
+    if (Test-Path -LiteralPath "$root/modules/auto_run/tests/run_mode_test.lua") {
+        & "$Out/lua.exe" "$root/modules/auto_run/tests/run_mode_test.lua" "$root/modules/auto_run/run_mode.lua.h"
+        Check 'Game operation mode run key tests'
+    }
+    if (Test-Path -LiteralPath "$root/modules/bow_stick_x/tests/bow_state_test.lua") {
+        & "$Out/lua.exe" "$root/modules/bow_stick_x/tests/bow_state_test.lua" "$root/modules/bow_stick_x/bow_state.lua.h"
+        Check 'Bow weapon recognition tests'
+    }
+    if (Test-Path -LiteralPath "$root/modules/ammo_hud_layout/tests/ammo_layout_test.lua") {
+        & "$Out/lua.exe" "$root/modules/ammo_hud_layout/tests/ammo_layout_test.lua" "$root/modules/ammo_hud_layout/ammo_layout.lua.h" "$root/runtime/src/loader/rise_hud_transform.lua.h"
+        Check 'Ammo HUD outer and inner layout tests'
+    }
     & cl.exe /nologo /std:c++20 /EHsc /I "$root/runtime/src" /I $lua "$PSScriptRoot/rise_touch_test.cpp" "$Out/lua-host.lib" "/Fo$Out/" "/Fe$Out/rise_touch_test.exe"
     Check 'Built-in touch tests compile'
     & "$Out/rise_touch_test.exe"; Check 'Built-in touch tests'

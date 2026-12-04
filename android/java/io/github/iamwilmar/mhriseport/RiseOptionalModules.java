@@ -1,0 +1,209 @@
+package io.github.iamwilmar.mhriseport;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import java.io.File;
+import java.util.ArrayList;
+import java.util.function.Consumer;
+import java.util.function.IntConsumer;
+import java.util.function.IntSupplier;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+// Only this bridge knows optional class names: removing a module directory needs no caller edits.
+final class RiseOptionalModules {
+    interface Menu {
+        String tr(String en, String zh);
+        void toggle(String title, String help, IntSupplier get, IntConsumer set);
+        void exclusive(String title, String help, String[] options, String[] flags);
+        void flag(String title, String help, String flag, boolean inverted);
+        void number(String title, String help, int lo, int hi, int step, String suffix, IntSupplier get, IntConsumer set);
+        void choice(String title, String help, String[] options, IntSupplier get, IntConsumer set);
+        void action(String title, String help, Runnable action);
+        Ini ini();
+        Controls controls();
+        Context context();
+        void changed();
+        void pickImage(Consumer<Bitmap> callback);
+    }
+
+    static abstract class Module {
+        void load(SharedPreferences prefs) {}
+        void attach(Context context) {}
+        void settings(Menu ui, int page) {}
+        void exportTo(JSONObject json) throws JSONException {}
+        void importFrom(JSONObject json) throws JSONException {}
+        void importFrom(JSONObject extensions, JSONObject root) throws JSONException {
+            if (extensions != null) importFrom(extensions);
+        }
+        java.util.Map<String, byte[]> exportFiles() throws java.io.IOException { return java.util.Collections.emptyMap(); }
+        void validateImport(JSONObject json, java.util.Map<String, byte[]> files) throws JSONException, java.io.IOException {}
+        void importFiles(java.util.Map<String, byte[]> files) throws java.io.IOException {}
+        void reset() {}
+        void close() {}
+        void foreground(boolean active) {}
+        String[] flags() { return new String[0]; }
+        boolean replacesAutoZr() { return false; }
+        int autoRunState() { return -1; }
+        boolean toggleAutoRun() { return false; }
+        long stickButtons(boolean active, int state, boolean stick, float x, float y, long manual) { return 0; }
+        long runButtons(boolean active, int state, boolean stick, float x, float y, long manual) { return 0; }
+        void rumble(float left, float right) {}
+        boolean onGameState(Controls controls, int state) { return false; }
+        File controlImage(Controls.Ctl control) { return null; }
+        Bitmap controlIcon(Controls.Ctl control) { return null; }
+        boolean rideVisible(int state, boolean editing) { return false; }
+        long rideButtons(boolean held, int state) { return 0; }
+        long interactionButtons(long buttons, int state, long now) { return buttons; }
+        Bitmap branchIcon(Controls.Ctl owner, int branch) { return null; }
+        long[] padCombos() { return new long[0]; }
+        long[] keyCombos() { return new long[0]; }
+        boolean controlsVisible() { return true; }
+        boolean standaloneCombosVisible() { return true; }
+        boolean wheelGlowEnabled() { return false; }
+        int wheelGlowStyle() { return 0; }
+        void wheelOpened(int wheel, long now) {}
+        void wheelReleased(int wheel, long now) {}
+        void wheelUsed(int wheel, long now) {}
+        boolean wheelOpen(int wheel, long now) { return false; }
+        long nextWheelExpiry(long now) { return Long.MAX_VALUE; }
+    }
+
+    private static final String[] CLASSES = {"RiseWheelRetention", "RiseAutoRun", "RiseDrawDistanceModule",
+            "RiseGyroMotionModule", "RiseGameRumbleModule", "RiseSceneLayoutModule", "RiseLoadingControlsModule",
+            "RiseWheelIconsModule", "RiseControllerBindingsModule", "RisePerformanceHudModule",
+            "RiseBindlessArraysModule", "RiseMesaCacheModule", "RiseBakedDriverModule", "RiseWheelGlowModule",
+            "RiseControlsExportModule", "RiseHudProbeModule", "RisePalamuteRide", "RiseBowStickX", "RiseComboBranchesOnly"};
+    static final RiseOptionalModules EMPTY = new RiseOptionalModules();
+    private final ArrayList<Module> modules = new ArrayList<>();
+
+    private RiseOptionalModules() {}
+    static void prepareLaunch(Context context) {
+        for (String name : CLASSES) {
+            try {
+                Class.forName("io.github.iamwilmar.mhriseport." + name)
+                        .getDeclaredMethod("prepareLaunch", Context.class).invoke(null, context);
+            } catch (ClassNotFoundException | NoSuchMethodException absent) {
+                // Most modules only run after the game opens.
+            } catch (ReflectiveOperationException | LinkageError | RuntimeException error) {
+                System.err.println("[optional launch] " + name + ": " + error);
+            }
+        }
+    }
+    RiseOptionalModules(SharedPreferences prefs, Context context) {
+        for (String name : CLASSES) {
+            try {
+                Module module = (Module) Class.forName("io.github.iamwilmar.mhriseport." + name)
+                        .getDeclaredConstructor().newInstance();
+                module.load(prefs);
+                module.attach(context);
+                modules.add(module);
+            } catch (ClassNotFoundException removed) {
+                // A deleted module leaves its original game behavior in place.
+            } catch (ReflectiveOperationException | LinkageError | RuntimeException error) {
+                System.err.println("[optional] " + name + ": " + error);
+            }
+        }
+    }
+    int size() { return modules.size(); }
+    void settings(Menu ui, int page) { for (Module m : modules) m.settings(ui, page); }
+    void exportTo(JSONObject json) throws JSONException { for (Module m : modules) m.exportTo(json); }
+    void importFrom(JSONObject json) throws JSONException { if (json != null) for (Module m : modules) m.importFrom(json); }
+    void importFrom(JSONObject extensions, JSONObject root) throws JSONException {
+        for (Module m : modules) m.importFrom(extensions, root);
+    }
+    java.util.Map<String, byte[]> exportFiles() throws java.io.IOException {
+        java.util.Map<String, byte[]> files = new java.util.LinkedHashMap<>();
+        for (Module m : modules) files.putAll(m.exportFiles());
+        return files;
+    }
+    void importFiles(java.util.Map<String, byte[]> files) throws java.io.IOException { for (Module m : modules) m.importFiles(files); }
+    void validateImport(JSONObject json, java.util.Map<String, byte[]> files) throws JSONException, java.io.IOException {
+        if (json != null) for (Module m : modules) m.validateImport(json, files);
+    }
+    void reset() { for (Module m : modules) m.reset(); }
+    void close() { for (Module m : modules) m.close(); }
+    void foreground(boolean value) { for (Module m : modules) m.foreground(value); }
+    String[] flags() {
+        ArrayList<String> flags = new ArrayList<>();
+        for (Module m : modules) java.util.Collections.addAll(flags, m.flags());
+        return flags.toArray(new String[0]);
+    }
+    boolean replacesAutoZr() { for (Module m : modules) if (m.replacesAutoZr()) return true; return false; }
+    int autoRunState() {
+        for (Module m : modules) { int state = m.autoRunState(); if (state >= 0) return state; }
+        return -1;
+    }
+    boolean toggleAutoRun() {
+        for (Module m : modules) if (m.toggleAutoRun()) return true;
+        return false;
+    }
+    long stickButtons(boolean active, int state, boolean stick, float x, float y, long manual) {
+        long out = 0;
+        for (Module m : modules) out |= m.stickButtons(active, state, stick, x, y, manual);
+        return out;
+    }
+    long runButtons(boolean active, int state, boolean stick, float x, float y, long manual) {
+        long out = 0;
+        for (Module m : modules) out |= m.runButtons(active, state, stick, x, y, manual);
+        return out;
+    }
+    void rumble(float left, float right) { for (Module m : modules) m.rumble(left, right); }
+    boolean onGameState(Controls controls, int state) {
+        boolean changed = false;
+        for (Module m : modules) changed |= m.onGameState(controls, state);
+        return changed;
+    }
+    File controlImage(Controls.Ctl control) {
+        for (Module m : modules) { File f = m.controlImage(control); if (f != null) return f; }
+        return null;
+    }
+    Bitmap controlIcon(Controls.Ctl control) {
+        for (Module m : modules) { Bitmap b = m.controlIcon(control); if (b != null) return b; }
+        return null;
+    }
+    boolean rideVisible(int state, boolean editing) {
+        for (Module m : modules) if (m.rideVisible(state, editing)) return true;
+        return false;
+    }
+    long rideButtons(boolean held, int state) {
+        long buttons = 0;
+        for (Module m : modules) buttons |= m.rideButtons(held, state);
+        return buttons;
+    }
+    long interactionButtons(long buttons, int state, long now) {
+        for (Module m : modules) buttons = m.interactionButtons(buttons, state, now);
+        return buttons;
+    }
+    Bitmap branchIcon(Controls.Ctl owner, int branch) {
+        for (Module m : modules) { Bitmap b = m.branchIcon(owner, branch); if (b != null) return b; }
+        return null;
+    }
+    private long[] bindings(boolean keys) {
+        int size = 0;
+        for (Module m : modules) size += (keys ? m.keyCombos() : m.padCombos()).length;
+        long[] result = new long[size];
+        int n = 0;
+        for (Module m : modules) {
+            long[] part = keys ? m.keyCombos() : m.padCombos();
+            System.arraycopy(part, 0, result, n, part.length); n += part.length;
+        }
+        return result;
+    }
+    long[] padCombos() { return bindings(false); }
+    long[] keyCombos() { return bindings(true); }
+    boolean controlsVisible() { for (Module m : modules) if (!m.controlsVisible()) return false; return true; }
+    boolean standaloneCombosVisible() { for (Module m : modules) if (!m.standaloneCombosVisible()) return false; return true; }
+    boolean wheelGlowEnabled() { for (Module m : modules) if (m.wheelGlowEnabled()) return true; return false; }
+    int wheelGlowStyle() { for (Module m : modules) if (m.wheelGlowEnabled()) return m.wheelGlowStyle(); return 0; }
+    void wheelOpened(int wheel, long now) { for (Module m : modules) m.wheelOpened(wheel, now); }
+    void wheelReleased(int wheel, long now) { for (Module m : modules) m.wheelReleased(wheel, now); }
+    void wheelUsed(int wheel, long now) { for (Module m : modules) m.wheelUsed(wheel, now); }
+    boolean wheelOpen(int wheel, long now) { for (Module m : modules) if (m.wheelOpen(wheel, now)) return true; return false; }
+    long nextWheelExpiry(long now) {
+        long expiry = Long.MAX_VALUE;
+        for (Module m : modules) expiry = Math.min(expiry, m.nextWheelExpiry(now));
+        return expiry;
+    }
+}

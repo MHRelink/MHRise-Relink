@@ -16,7 +16,7 @@
 //   Effects buffer   ReducedTransparentBuffer +0x1a68: how much smaller the buffer for particles and other transparent
 //                    effects is (the Switch game uses 2; the PC's quality table goes 1, 1, 2, 3, 4)
 //   Ambient occlusion GeometryAOQuality +0x1a8c (the Switch game uses 1)
-// And logged only, until we know what their numbers mean: SmallObjectCullingRatio +0x1a30, DefaultShadowLodBias +0x1a44.
+// The optional distance module adjusts SmallObjectCullingRatio +0x1a30; DefaultShadowLodBias +0x1a44 is logged only.
 // Each one is read once from the game as its default, changed while its switch is on and put back when it's off.
 // Called from the thread that presents, once per frame: the game calls these setters from its own threads too, and
 // the shadow setter only stores the new size and lets the engine rebuild the maps.
@@ -38,6 +38,9 @@
 #include "nnsdk/nvn/shadow_control.h"
 #include "nnsdk/runtime.h"
 #include "nnsdk/graphics_profile.h"
+#if __has_include("draw_distance/draw_distance.h")
+#include "draw_distance/draw_distance.h"
+#endif
 
 namespace nvn {
 
@@ -245,6 +248,9 @@ ByteSwitch g_sway_shadow{"foliage sway in shadows", 0x1a56, 0};
 void renderer_switches(const uint8_t* base) {
     uint8_t* renderer = object_at<uint8_t>(base, layout().renderer);
     if (!renderer) return;
+#if __has_include("draw_distance/draw_distance.h")
+    draw_distance::apply(renderer);
+#endif
     const bool no_sway = NVN_FLAG("no_foliage_sway");
     byte_switch(renderer, g_sway, no_sway);
     byte_switch(renderer, g_sway_shadow, no_sway);

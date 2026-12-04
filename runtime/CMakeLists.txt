@@ -110,6 +110,9 @@ add_library(nnsdk SHARED
   src/nnsdk/web.cpp
 )
 target_include_directories(nnsdk PRIVATE src)
+file(GLOB OPTIONAL_MODULE_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/../modules/*/*.cpp")
+target_sources(nnsdk PRIVATE ${OPTIONAL_MODULE_SOURCES})
+target_include_directories(nnsdk PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../modules")
 # Recompilador de shaders de Eden (GPL-3): libnnsdk.so queda bajo GPL-3.
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 include(shader_translator.cmake)
@@ -159,7 +162,7 @@ add_library(loader_core OBJECT
   src/loader/game_window.cpp
   src/loader/probe_slow.S
 )
-target_include_directories(loader_core PUBLIC src)
+target_include_directories(loader_core PUBLIC src PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../modules")
 set_target_properties(loader_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(MHRISE_LUA_DEBUG)
   include(FetchContent)
@@ -193,7 +196,7 @@ if(MHRISE_LUA_DEBUG)
   set_target_properties(rise_lua PROPERTIES POSITION_INDEPENDENT_CODE ON)
   target_include_directories(rise_lua PUBLIC "${lua54_SOURCE_DIR}/src")
   target_compile_definitions(loader_core PUBLIC MHRISE_LUA_DEBUG)
-  target_sources(loader_core PRIVATE src/loader/tdb_lua.cpp src/loader/lua_mod_hooks.cpp src/loader/live_read.cpp src/loader/rise_touch.cpp src/loader/rise_palamute_ride.cpp src/loader/rise_hud_layout.cpp src/loader/rise_menu_pointer.cpp
+  target_sources(loader_core PRIVATE src/loader/tdb_lua.cpp src/loader/lua_mod_hooks.cpp src/loader/live_read.cpp src/loader/rise_touch.cpp src/loader/rise_hud_layout.cpp src/loader/rise_menu_pointer.cpp
     src/loader/application_lua.cpp src/loader/quest_loader.cpp src/loader/lua_frame_gc.cpp src/loader/lua_values.cpp src/loader/mod_ui.cpp src/loader/lua_data.cpp
     src/loader/lua_native_hooks.cpp src/loader/lua_explorer.cpp src/loader/native_hook.cpp src/loader/native_hook.S)
   target_link_libraries(loader_core PUBLIC rise_lua rise_imgui_ui nlohmann_json::nlohmann_json log jnigraphics)  # (jnigraphics: d2d images)
@@ -207,5 +210,6 @@ target_link_libraries(nier_loader PRIVATE loader_core dl)
 set(GLUE ${ANDROID_NDK}/sources/android/native_app_glue)
 add_library(nier SHARED src/loader/android_main.cpp ${GLUE}/android_native_app_glue.c)
 target_include_directories(nier PRIVATE ${GLUE})
+target_include_directories(nier PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../modules")
 target_link_libraries(nier PRIVATE loader_core adrenotools android log dl)
 target_link_options(nier PRIVATE -u ANativeActivity_onCreate)

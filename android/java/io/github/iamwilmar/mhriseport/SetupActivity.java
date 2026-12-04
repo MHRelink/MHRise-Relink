@@ -563,6 +563,7 @@ public final class SetupActivity extends Activity {
                     android.widget.Toast.LENGTH_LONG).show();
             return;
         }
+        RiseOptionalModules.prepareLaunch(this);
         startActivity(new Intent(this, GameActivity.class));
         overridePendingTransition(0, 0);
         finish();

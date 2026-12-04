@@ -71,6 +71,7 @@ final class Drivers {
         new File(root(c), "probando").delete();  // (whatever was left from trying another one)
         if (dir == null) {
             chosen.delete();
+            c.getSharedPreferences("gpu_driver", Context.MODE_PRIVATE).edit().putBoolean("selection_made", true).apply();
             return;
         }
         List<String> info = lines(new File(dir, "driver.txt"));
@@ -78,6 +79,7 @@ final class Drivers {
         try (FileWriter w = new FileWriter(chosen)) {
             w.write(dir.getName() + "\n" + info.get(1) + "\n");
         }
+        c.getSharedPreferences("gpu_driver", Context.MODE_PRIVATE).edit().putBoolean("selection_made", true).apply();
     }
 
     static void remove(Context c, File dir) throws IOException {

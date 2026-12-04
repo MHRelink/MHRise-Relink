@@ -10,7 +10,13 @@ public final class RiseHudEditorTest {
     }
 
     public static void main(String[] args) {
-        check(RiseHudEditor.PART_COUNT == 6, "all six game HUD handles belong to the editor module");
+        check(RiseHudEditor.PART_COUNT == 6 || RiseHudEditor.PART_COUNT == 7,
+                "six original handles plus the optional ammo handle");
+        Controls.Ctl[] original = {Controls.Ctl.HUD_MAP, Controls.Ctl.HUD_ITEMS, Controls.Ctl.HUD_WIREBUG,
+                Controls.Ctl.HUD_SCROLL, Controls.Ctl.HUD_RADIAL, Controls.Ctl.HUD_SHORTCUT};
+        for (int i = 0; i < original.length; i++) check(RiseHudEditor.part(i) == original[i], "original native slot order");
+        check((RiseHudEditor.PART_COUNT == 7) == RiseHudEditor.available(Controls.Ctl.HUD_AMMO),
+                "module removal also removes its editor handle");
         float left = 320, top = 0, right = 2880, bottom = 1440;
         for (int i = 0; i < RiseHudEditor.PART_COUNT; i++) {
             Controls.Ctl part = RiseHudEditor.part(i);

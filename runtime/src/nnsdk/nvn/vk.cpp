@@ -11,6 +11,9 @@
 #include "nnsdk/nvn/driver.h"
 #include "nnsdk/nvn/nvn.h"
 #include "nnsdk/ini.h"
+#if __has_include("mesa_cache/mesa_cache.h")
+#include "mesa_cache/mesa_cache.h"
+#endif
 
 namespace nvn {
 
@@ -119,6 +122,10 @@ void driver_environment() {
 
 bool create(VkContext& c, bool system_driver) {
     driver_environment();
+#if __has_include("mesa_cache/mesa_cache.h")
+    if (const unsigned paths = mesa_cache::install(getenv("NIER_DATA"), nnsdk::ini::on("no_mesa_cache")))
+        NVN_LOG("Mesa cache: initialized missing paths in <data>/mesa_cache (mask %u)\n", paths);
+#endif
     if (!driver::load(system_driver)) return false;
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName = "MH Rise port";

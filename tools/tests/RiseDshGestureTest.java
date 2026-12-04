@@ -32,6 +32,29 @@ public final class RiseDshGestureTest {
         gesture.move(61, 100);
         equal(Controls.RIGHT, gesture.buttons(120), "small screen pad threshold reached");
 
+        // Stable-1340 PAD input must also follow an edited shortcut palette outside its original left-side zone.
+        long[] directions = {Controls.UP, Controls.RIGHT, Controls.DOWN, Controls.LEFT};
+        float[][] offsets = {{0, -1}, {1, 0}, {0, 1}, {-1, 0}};
+        for (int i = 0; i < directions.length; i++) {
+            check(gesture.down(1500, 800, 2000, 1000, 100, 1900, 2, 100, true), "moved shortcut captures pad");
+            check(!gesture.right() && !gesture.cameraEligible(), "shortcut never becomes camera input");
+            equal(0, gesture.buttons(1100), "shortcut long hold never sends A");
+            gesture.move(1500 + offsets[i][0] * 60, 800 + offsets[i][1] * 60);
+            equal(0, gesture.buttons(1100), "shortcut keeps stable strict threshold");
+            gesture.move(1500 + offsets[i][0] * 61, 800 + offsets[i][1] * 61);
+            equal(directions[i], gesture.buttons(1100), "shortcut sends stable direction");
+            gesture.move(1500, 800);
+            equal(directions[i], gesture.buttons(1100), "shortcut direction stays latched");
+            equal(0, gesture.up(1500, 800, 1200, false, false), "shortcut release never taps A");
+            equal(0, gesture.buttons(1200), "shortcut releases direction");
+        }
+        check(gesture.down(200, 800, 2000, 1000, 100, 1900, 2, 100, true), "shortcut overrides lower-left stick zone");
+        gesture.move(261, 861);
+        equal(Controls.DOWN, gesture.buttons(200), "stable diagonal tie chooses vertical direction");
+        gesture.cancel();
+        equal(0, gesture.buttons(200), "shortcut cancellation releases direction");
+        check(!gesture.down(Float.NaN, 800, 2000, 1000, 100, 1900, 2, 100, true), "shortcut validates coordinates");
+
         check(down(gesture, 800, 500), "remaining left blank region captures tap");
         equal(0, gesture.buttons(1099), "left long press waits one second");
         equal(Controls.A, gesture.buttons(1100), "left long press holds A");
@@ -66,6 +89,11 @@ public final class RiseDshGestureTest {
         down(second, 1500, 500);
         equal(Controls.A, second.up(1500, 500, 200, false, false), "second finger taps independently");
         equal(Controls.DOWN, gesture.buttons(220), "second release preserves first direction");
+        check(gesture.down(1500, 800, 2000, 1000, 100, 1900, 2, 100, true), "shortcut second-finger test");
+        gesture.move(1439, 800);
+        down(second, 1500, 500);
+        second.cancel();
+        equal(Controls.LEFT, gesture.buttons(220), "other finger release preserves moved shortcut direction");
         gesture.cancel();
         equal(0, gesture.buttons(230), "explicit cancel releases held direction");
         down(gesture, 800, 500);

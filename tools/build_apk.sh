@@ -110,7 +110,7 @@ JAVA_CLASSPATH="$JAR:$STAGE/mod-archive.jar"
 case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*) JAVA_CLASSPATH="$(cygpath -m "$JAR");$(cygpath -m "$STAGE/mod-archive.jar")" ;;
 esac
-javac -Xlint:-options --release 11 -encoding UTF-8 -classpath "$JAVA_CLASSPATH" -d "$STAGE/classes" $(find "$ROOT/android/java" -name '*.java')
+javac -Xlint:-options --release 11 -encoding UTF-8 -classpath "$JAVA_CLASSPATH" -d "$STAGE/classes" $(find "$ROOT/android/java" "$ROOT/modules" -name '*.java' ! -path '*/tests/*')
 run_d8 --release --min-api 30 --lib "$JAR" --output "$STAGE" "$STAGE/mod-archive.jar" $(find "$STAGE/classes" -name '*.class')
 build_apk_display_done "Java classes and DEX"
 
@@ -127,11 +127,14 @@ if [ "$LUA_LAB" = 1 ]; then echo 1 > "$STAGE/assets/lua_build"; fi
 cp "$ROOT/android/assets/citrus_curves.bin" "$STAGE/assets/"
 # Shared icon for the two independent wirebug action buttons.
 cp "$ROOT/android/assets/wirebug_action.png" "$STAGE/assets/"
+for assets in "$ROOT"/modules/*/assets; do
+  [ ! -d "$assets" ] || cp -R "$assets/." "$STAGE/assets/"
+done
 "$BT/aapt2" compile --dir "$ROOT/android/res" -o "$STAGE/res.zip"
 MANIFEST="$ROOT/android/AndroidManifest.xml" RENAME=()
 if [ -n "$PACKAGE" ]; then
   MANIFEST="$STAGE/AndroidManifest.xml"
-  sed "s|android:label=\"MH Rise port\"|android:label=\"${LABEL:-MH Rise port ($PACKAGE)}\"|" \
+  sed "s|android:label=\"MHRise Relink\"|android:label=\"${LABEL:-MHRise Relink ($PACKAGE)}\"|" \
     "$ROOT/android/AndroidManifest.xml" > "$MANIFEST"
   RENAME=(--rename-manifest-package "$PACKAGE")
 fi

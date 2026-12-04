@@ -40,7 +40,7 @@ import java.util.function.IntSupplier;
 // Control settings are saved and applied right away (GameActivity.refresh). Display, Graphics, Performance and Debug
 // are the game's switches: empty files in the game folder (runtime/src/nnsdk/nvn/flags.h) that the game checks once a
 // second. The ones only read at start-up say so in their help.
-final class SettingsMenu {
+final class SettingsMenu implements RiseOptionalModules.Menu {
     private static final String[] FILTERS = {"Off", "Game Clarity", "Cinematic", "Vivid", "Competitive",
             "Adaptive Sharpen", "Filmic", "Arcade", "Retro CRT", "Upscale Sharp", "Pixel Clean", "Anime Edge"};
 
@@ -74,9 +74,10 @@ final class SettingsMenu {
     }
 
     private final boolean chinese;
+    private int expandedWheel = -1;
     private final String[] mapNames;
 
-    private String tr(String english, String simplifiedChinese) {
+    public String tr(String english, String simplifiedChinese) {
         return chinese ? simplifiedChinese : english;
     }
 
@@ -153,7 +154,11 @@ final class SettingsMenu {
         dialog.show();
     }
 
-    private void changed() { activity.refresh(); }
+    public void changed() { activity.refresh(); }
+    public Ini ini() { return ini; }
+    public Controls controls() { return cfg; }
+    public android.content.Context context() { return activity; }
+    public void pickImage(java.util.function.Consumer<android.graphics.Bitmap> callback) { activity.pickImage(callback); }
 
     // ---- sections -------------------------------------------------------------------------------------------------------
 
@@ -200,6 +205,7 @@ final class SettingsMenu {
             case 10: buildMods(); break;
             default: buildDebug(); break;
         }
+        cfg.optional().settings(this, section);
     }
 
     private void buildDisplay() {
@@ -232,6 +238,7 @@ final class SettingsMenu {
                     }
                     resetArmed = false;
                     ini.reset(SWITCHES);
+                    ini.reset(cfg.optional().flags());
                     build();
                 });
         header(tr("Resolution", "分辨率"));
@@ -1154,7 +1161,7 @@ final class SettingsMenu {
         note(tr("Empty-area gestures: swipe in the upper-left area for D-pad directions; tap or hold other left-side blank areas for A. "
                         + "The lower-left area keeps the existing left stick, and virtual buttons take priority.",
                 "空白区域手势：左上滑动触发十字键方向；左侧其他空白区域轻点或长按触发 A。左下区域保留原左摇杆，虚拟按键优先。"));
-        toggle(tr("Auto ZR", "自动 ZR"),
+        if (cfg.optional().autoRunState() < 0) toggle(tr("Auto ZR", "自动 ZR"),
                 tr("Run with a sheathed weapon when moving the left stick past one-third. The Auto ZR button toggles this independently.",
                         "收刀且左摇杆推动超过约三分之一时自动按 ZR 跑步；屏幕 Auto ZR 按钮可独立开关。菜单、拔刀或操作其他动作键时停止。"),
                 () -> cfg.autoZr ? 1 : 0, v -> RiseAutoZrSwitch.set(cfg, v != 0));
@@ -1198,6 +1205,35 @@ final class SettingsMenu {
         if (!cfg.shown[Controls.Ctl.RSTICK.ordinal()] && !cfg.cameraSwipe)
             note(tr("The right stick is hidden and camera swipe is off: nothing on the screen turns the camera. Show the stick "
                     + "in Edit layout, or turn camera swipe on.", "右摇杆已隐藏，滑动视角也已关闭。若要用触屏转动镜头，请在编辑布局中显示右摇杆，或开启滑动视角。"));
+        buildActionWheels();
+    }
+
+    private void buildActionWheels() {
+        header(tr("Action wheels", "动作轮盘"));
+        String[] wheelNames = {"A", "X", "ZR"};
+        String[] directions = {tr("Up", "上"), tr("Right", "右"), tr("Down", "下"), tr("Left", "左")};
+        String[] mappings = new String[Controls.COMBOS + 1];
+        mappings[0] = tr("None", "无");
+        for (int i = 1; i < mappings.length; i++) mappings[i] = comboName(i - 1);
+        for (int wheel = 0; wheel < Controls.WHEELS; wheel++) {
+            final int w = wheel;
+            row(tr(wheelNames[w] + " wheel", wheelNames[w] + " 轮盘"),
+                    (cfg.wheelEnabled[w] ? tr("On", "开") : tr("Off", "关")) + (expandedWheel == w ? "  ▴" : "  ▾"),
+                    tr("Tap to show or hide the switch and four directions.", "点击展开或收起开关和四个方向。"),
+                    v -> { expandedWheel = expandedWheel == w ? -1 : w; build(); }, false);
+            if (expandedWheel != w) continue;
+            toggle(tr("Enable wheel", "启用轮盘"),
+                    tr("Slide from the main button to a branch, or tap an open branch.", "从主键滑向分支，或点按已展开的分支。"),
+                    () -> cfg.wheelEnabled[w] ? 1 : 0,
+                    v -> { cfg.wheelEnabled[w] = v != 0; build(); });
+            for (int branch = 0; branch < Controls.WHEEL_BUTTONS; branch++) {
+                final int b = branch;
+                choice(tr(wheelNames[w] + " · " + directions[b], wheelNames[w] + " · " + directions[b]),
+                        tr("The combo to press in this direction.", "设置此方向触发的组合键。"), mappings,
+                        () -> Math.max(0, Math.min(Controls.COMBOS, cfg.wheelCombo[w][b])),
+                        v -> cfg.wheelCombo[w][b] = v);
+            }
+        }
     }
 
     private void showLayoutPresets() {
@@ -1320,33 +1356,12 @@ final class SettingsMenu {
         choice(tr("Active bar", "当前栏"), tr("Choose which action bar to edit and use.", "选择当前编辑和使用的动作栏。"), bars,
                 () -> cfg.activeActionBar, v -> { cfg.useActionBar(v); build(); });
 
-        header(tr("Action wheels", "动作轮盘"));
-        String[] wheelNames = {"A", "X", "ZL"};
-        String[] directions = {tr("Up", "上"), tr("Right", "右"), tr("Down", "下"), tr("Left", "左")};
-        String[] mappings = new String[Controls.COMBOS + 1];
-        mappings[0] = tr("None", "无");
-        for (int i = 1; i < mappings.length; i++) mappings[i] = comboName(i - 1);
-        for (int wheel = 0; wheel < Controls.WHEELS; wheel++) {
-            final int w = wheel;
-            choice(tr(wheelNames[w] + " wheel", wheelNames[w] + " 轮盘"),
-                    tr("Extend the existing virtual A, X or ZL button with four combo branches. Hold the main button and slide to a branch, "
-                            + "or release and tap a branch. The wheel closes after 4 seconds of inactivity.",
-                            "现有虚拟 A、X、ZL 按键各自展开四个组合键分支，不新增主键。按住主键滑向分支可同时按住两者；松开后可点按分支，4 秒未操作自动收起。"),
-                    new String[] {tr("Off", "关"), tr("On", "开")}, () -> cfg.wheelEnabled[w] ? 1 : 0,
-                    v -> cfg.wheelEnabled[w] = v != 0);
-            for (int branch = 0; branch < Controls.WHEEL_BUTTONS; branch++) {
-                final int b = branch;
-                choice(tr(wheelNames[w] + " · " + directions[b], wheelNames[w] + " · " + directions[b]),
-                        tr("The combo to press in this direction.", "设置此方向触发的组合键。"), mappings,
-                        () -> Math.max(0, Math.min(Controls.COMBOS, cfg.wheelCombo[w][b])),
-                        v -> cfg.wheelCombo[w][b] = v);
-            }
-        }
-
         header(tr("Combos", "组合键"));
-        note(tr("A combo presses several buttons at once: with its button on the screen, or with one (or two) of the controller's. "
+        if (cfg.optional().standaloneCombosVisible()) note(tr("A combo presses several buttons at once: with its button on the screen, or with one (or two) of the controller's. "
                 + "The layout editor's Add and Copy as a new button make combos too, so every added button can be fired "
                 + "from a controller.", "组合键可同时按下多个按键，用触屏或手柄上的一至两个按键触发。布局编辑器中添加或复制的按键也可在此绑定。"));
+        else note(tr("Combos are used by the four branches under A, X and ZR. Choose their assignments in Touch controls → Action wheels; controller and keyboard bindings still work.",
+                "组合键通过 A、X、ZR 主键下的四个分支触发；在「触控 → 动作轮盘」中设置分支映射，实体手柄和键盘绑定继续生效。"));
         for (int i = 0; i < Controls.COMBOS; i++) {
             final int k = i;
             String value = cfg.combo[k] == 0 ? tr("None", "无")
@@ -1674,7 +1689,8 @@ final class SettingsMenu {
 
         final boolean button = Controls.isButton(c), stick = Controls.isStick(c),
                 menu = c == Controls.Ctl.MENU || c == Controls.Ctl.MOD
-                        || c == Controls.Ctl.AUTO_ZR || c == Controls.Ctl.DPAD_TOGGLE || c == Controls.Ctl.PALAMUTE;
+                        || c == Controls.Ctl.AUTO_ZR || c == Controls.Ctl.DPAD_TOGGLE || c == Controls.Ctl.PALAMUTE
+                        || c == Controls.Ctl.AUTO_RUN_R;
         if (c != Controls.Ctl.DPAD && !customIcon)
             box.addView(pickRow(tr("Shape", "形状"), chinese ? new String[]{"默认", "圆形", "圆角方形", "方形"} : Controls.SHAPES, () -> cfg.shape[k], v -> cfg.shape[k] = v,
                     stick ? tr("The stick's base. Its own: the usual circle.", "摇杆底座的形状。默认使用圆形。")
@@ -1761,7 +1777,7 @@ final class SettingsMenu {
                     editCombo(c.comboIndex());
                 });
                 box.addView(r);
-            } else {
+            } else if (cfg.optional().standaloneCombosVisible()) {
                 LinearLayout r = rowView(tr("Copy as a new button", "复制为新按键"), text("›", 16, GOLD, false),
                         tr("Adds another ", "添加一个新的 ") + Controls.label(c) + tr(" button (a combo of it alone: Settings → Combos, where a "
                                 + "controller button can fire it too).", "按键，可在「设置 → 组合键」中为其绑定实体按键。"));
@@ -1904,7 +1920,7 @@ final class SettingsMenu {
             d.dismiss();
             editControl(Controls.Ctl.values()[controlIndex]);
         });
-        box.addView(appearanceRow);
+        if (cfg.optional().standaloneCombosVisible()) box.addView(appearanceRow);
 
         // the controller button that fires it: one of Controls.PAD_TRIGGERS, picked from a drop-down
         final TextView padValue = text("", 16, GOLD, false);
@@ -2290,13 +2306,13 @@ final class SettingsMenu {
         return outer;
     }
 
-    private void toggle(String title, String help, IntSupplier get, IntConsumer set) {
+    public void toggle(String title, String help, IntSupplier get, IntConsumer set) {
         String[] onOff = {tr("Off", "关"), tr("On", "开")};
         choice(title, help, onOff, get, set);
     }
 
     // Two options (on / off): a tap flips it. More than two: a drop-down with the current one highlighted.
-    private void choice(String title, String help, String[] options, IntSupplier get, IntConsumer set) {
+    public void choice(String title, String help, String[] options, IntSupplier get, IntConsumer set) {
         final TextView[] value = new TextView[1];
         final boolean list = options.length > 2;
         value[0] = row(title, options[get.getAsInt()] + (list ? "  ▾" : ""), help, step -> {
@@ -2400,7 +2416,7 @@ final class SettingsMenu {
     }
 
     // A number with − and +: tapping the row also steps up (and wraps to the minimum past the maximum)
-    private void number(String title, String help, int min, int max, int step, String unit, IntSupplier get, IntConsumer set) {
+    public void number(String title, String help, int min, int max, int step, String unit, IntSupplier get, IntConsumer set) {
         TextView value = text(get.getAsInt() + unit, 16, GOLD, false);
         LinearLayout r = rowView(title, value, help);
         LinearLayout line = (LinearLayout) r.getChildAt(0);
@@ -2504,7 +2520,7 @@ final class SettingsMenu {
     }
 
     // An on / off row backed by a switch in mhr.ini. inverted: the switch turns it off (the no_* ones).
-    private void flag(String title, String help, String file, boolean inverted) {
+    public void flag(String title, String help, String file, boolean inverted) {
         toggle(title, help, () -> has(file) != inverted ? 1 : 0, v -> put(file, (v != 0) != inverted));
     }
 
@@ -2536,7 +2552,7 @@ final class SettingsMenu {
     }
 
     // A choice where each option (but the first, the default) is its own switch
-    private void exclusive(String title, String help, String[] options, String[] files) {
+    public void exclusive(String title, String help, String[] options, String[] files) {
         choice(title, help, options, () -> {
             for (int i = files.length - 1; i > 0; i--)
                 if (has(files[i])) return i;
@@ -2546,7 +2562,7 @@ final class SettingsMenu {
         });
     }
 
-    private void action(String title, String help, Runnable run) {
+    public void action(String title, String help, Runnable run) {
         row(title, "›", help, x -> run.run(), false);
     }
 

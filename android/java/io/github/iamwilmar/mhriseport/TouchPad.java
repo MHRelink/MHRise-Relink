@@ -27,7 +27,6 @@ final class TouchPad extends View {
         void send(long buttons, int sticksOn, float lx, float ly, float rx, float ry);
         int gameTouchState();
         boolean radialGeometry(float[] out);
-        void ridePalamute(boolean request);
         void hudPosition(int part, float x, float y);
         void menuPoint(int action, float x, float y);
         void itemPouchPoint(int action, float x, float y);
@@ -219,7 +218,6 @@ final class TouchPad extends View {
     private final RiseButtonCameraSwipe buttonCameraSwipe = new RiseButtonCameraSwipe();
     private final RiseButtonPulse tapInput = new RiseButtonPulse();
     private final RiseAutoZr autoZr = new RiseAutoZr();
-    private final RisePalamuteRide palamute = new RisePalamuteRide();
     private final RiseRadialTouch radial = new RiseRadialTouch();
     private final float[] radialGeometry = new float[5];
     private boolean radialVisible;
@@ -227,6 +225,13 @@ final class TouchPad extends View {
     private final RiseTouchOutput output = new RiseTouchOutput();
     private final float[] publishedHud = new float[RiseHudEditor.PART_COUNT * 2];
     private final long[] wheelOpenedAt = new long[Controls.WHEELS];
+    private final float[] wheelSlot = new float[3];
+    private final Runnable wheelExpiry = () -> { invalidate(); scheduleWheelExpiry(); };
+    private void scheduleWheelExpiry() {
+        removeCallbacks(wheelExpiry);
+        long now = SystemClock.uptimeMillis(), next = cfg.optional().nextWheelExpiry(now);
+        if (next != Long.MAX_VALUE) postDelayed(wheelExpiry, Math.max(1, next - now));
+    }
     private int gameState = RiseGameState.MENU;
     private boolean inputActive = true;
     private final Runnable assistPoll = () -> {
@@ -243,12 +248,13 @@ final class TouchPad extends View {
 
     private void pollGameState() {
         int next = host.gameTouchState();
+        boolean controlsWereVisible = cfg.optional().controlsVisible();
         if (((next ^ gameState) & (RiseGameState.VILLAGE | RiseGameState.CAN_RUN)) != 0) invalidate();
         if (((next ^ gameState) & (RiseGameState.MENU | RiseGameState.HUNT_HUD | RiseGameState.ITEM_POUCH | RiseGameState.VILLAGE)) != 0) {
+            cfg.optional().reset();
+            removeCallbacks(wheelExpiry);
             buttonCameraSwipe.cancel();
             tapInput.cancel();
-            palamute.cancel();
-            host.ridePalamute(false);
             radial.cancel();
             for (Finger f : fingers) {
                 if (f.id < 0 || f.ctl != null || f.modWindow) continue;
@@ -262,6 +268,13 @@ final class TouchPad extends View {
             }
         }
         gameState = next;
+        boolean sceneChanged = cfg.optional().onGameState(cfg, next);
+        if (sceneChanged || controlsWereVisible != cfg.optional().controlsVisible()) {
+            releaseAll();
+            cfg.imageVersion++;
+            if (sceneChanged) host.buttonRemoved(); // Republish this scene's controller mappings too.
+            invalidate();
+        }
         radialVisible = host.radialGeometry(radialGeometry);
     }
     private final boolean[] latched = new boolean[Ctl.values().length];  // tap to hold: pressed until tapped again
@@ -300,6 +313,7 @@ final class TouchPad extends View {
     private float unit() { return getHeight() * cfg.size / 100f; }
     private boolean floatingMode() {
         return !editing && cfg.touchOn && !hiddenByPad() && cfg.floatingLeftStick && cfg.shown[Ctl.LSTICK.ordinal()]
+                && cfg.optional().controlsVisible()
                 && (gameState & (RiseGameState.MENU | RiseGameState.ITEM_POUCH)) == 0;
     }
     private float cx(Ctl c) {
@@ -328,6 +342,7 @@ final class TouchPad extends View {
         for (int i = 0; i < RiseHudEditor.PART_COUNT; i++) {
             Ctl part = RiseHudEditor.part(i);
             float[] p = cfg.place[part.ordinal()];
+            if (part == Ctl.HUD_AMMO) RiseHudEditor.move(part, p[0], p[1], 0, 0, 1, 1, p);
             float dx = p[0] - RiseHudEditor.homeX(part), dy = p[1] - RiseHudEditor.homeY(part);
             if (publishedHud[2 * i] == dx && publishedHud[2 * i + 1] == dy) continue;
             host.hudPosition(i, dx, dy);
@@ -350,7 +365,7 @@ final class TouchPad extends View {
         }
     }
 
-    private static final Ctl[] WHEEL_CONTROLS = {Ctl.A, Ctl.X, Ctl.ZL};
+    private static final Ctl[] WHEEL_CONTROLS = {Ctl.A, Ctl.X, Ctl.ZR};
     private int wheelIndex(Ctl c) {
         for (int i = 0; i < WHEEL_CONTROLS.length; i++) if (WHEEL_CONTROLS[i] == c) return i;
         return -1;
@@ -369,8 +384,9 @@ final class TouchPad extends View {
     }
     private boolean wheelOpen(int i) {
         if (!isWheel(WHEEL_CONTROLS[i]) || !active(WHEEL_CONTROLS[i])) return false;
-        for (Finger f : fingers) if (f.id >= 0 && f.wheelOwner == WHEEL_CONTROLS[i]) return true;
-        return false;
+        for (Finger f : fingers)
+            if (f.id >= 0 && (f.wheelOwner == WHEEL_CONTROLS[i] || f.wheelTapOwner == WHEEL_CONTROLS[i])) return true;
+        return cfg.optional().wheelOpen(i, SystemClock.uptimeMillis());
     }
     private long wheelButton(int wheel, int branch) {
         return RiseTouchWheel.button(cfg.wheelCombo[wheel], branch, cfg.combo);
@@ -378,28 +394,57 @@ final class TouchPad extends View {
     private void openWheel(Ctl owner) {
         int k = wheelIndex(owner);
         if (k < 0 || !cfg.wheelEnabled[k]) return;
-        wheelOpenedAt[k] = SystemClock.uptimeMillis();
+        if (!wheelOpen(k)) wheelOpenedAt[k] = SystemClock.uptimeMillis();
+        cfg.optional().wheelOpened(k, wheelOpenedAt[k]);
+        scheduleWheelExpiry();
         invalidate();
+    }
+    private int wheelBranchAt(int wheel, float x, float y) {
+        Ctl owner = WHEEL_CONTROLS[wheel];
+        float ease = RiseTouchWheel.expansion(SystemClock.uptimeMillis(), wheelOpenedAt[wheel]);
+        for (int branch = 0; branch < Controls.WHEEL_BUTTONS; branch++) {
+            if (wheelButton(wheel, branch) == 0) continue;
+            RiseTouchWheel.slot(cx(owner), cy(owner), radius(owner), branch, getWidth(), getHeight(), ease, wheelSlot);
+            if (RiseTouchWheel.contains(x, y, wheelSlot)) return branch;
+        }
+        return -1;
     }
     private boolean wheelTapDown(Finger f) {
         for (int wheel = 0; wheel < WHEEL_CONTROLS.length; wheel++) {
             Ctl owner = WHEEL_CONTROLS[wheel];
             if (!wheelOpen(wheel)) continue;
-            int branch = RiseTouchWheel.tapBranch(f.x - cx(owner), f.y - cy(owner), radius(owner));
-            if (branch >= 0 && wheelButton(wheel, branch) != 0) {
+            int branch = wheelBranchAt(wheel, f.x, f.y);
+            if (branch >= 0) {
                 f.wheelTapOwner = owner;
                 f.wheelTapBranch = branch;
+                // 141 holds the branch from DOWN to UP; a release-time pulse misses held actions.
+                f.mask = wheelButton(wheel, branch);
+                latched[owner.ordinal()] = false;
+                for (Finger primary : fingers)
+                    if (primary.id >= 0 && primary.wheelOwner == owner) {
+                        primary.mask = 0;
+                        primary.wheelBranch = -1;
+                        primary.wheelTapSelected = true;
+                    }
+                cfg.optional().wheelUsed(wheel, SystemClock.uptimeMillis());
+                scheduleWheelExpiry();
+                host.tick();
                 return true;
             }
         }
         return false;
     }
     private boolean active(Ctl c) {
-        if (c.hud()) return editing;
+        if (c.hud()) return editing && RiseHudEditor.available(c);
         if (c == Ctl.MENU) return true;  // (siempre: es la forma de volver a encender los demás)
         if (!cfg.touchOn || hiddenByPad()) return false;
-        if (c == Ctl.PALAMUTE && !editing && !RisePalamuteRide.canRide(gameState)) return false;
+        if (!editing && !cfg.optional().controlsVisible() && c != Ctl.MOD && c != Ctl.B && c != Ctl.X && c != Ctl.Y)
+            return false;
+        if (c == Ctl.PALAMUTE && !cfg.optional().rideVisible(gameState, editing)) return false;
+        if (c == Ctl.AUTO_ZR && cfg.optional().autoRunState() >= 0) return false;
+        if (c == Ctl.AUTO_RUN_R && cfg.optional().autoRunState() < 0) return false;
         if (c == Ctl.MOD && !modsAvailable) return false;
+        if (c.combo() && !cfg.optional().standaloneCombosVisible()) return false;
         if (c.combo() && wheelCombo(c) && !editing) return false;
         if (c.combo() && cfg.combo[c.comboIndex()] == 0) return false;
         return cfg.shown[c.ordinal()] || editing;
@@ -440,7 +485,7 @@ final class TouchPad extends View {
 
     private static boolean isButton(Ctl c) {
         return c != null && c != Ctl.LSTICK && c != Ctl.RSTICK && c != Ctl.MENU && c != Ctl.MOD
-                && c != Ctl.AUTO_ZR && c != Ctl.DPAD_TOGGLE && c != Ctl.PALAMUTE && !c.hud();
+                && c != Ctl.AUTO_ZR && c != Ctl.DPAD_TOGGLE && c != Ctl.PALAMUTE && c != Ctl.AUTO_RUN_R && !c.hud();
     }
 
     // ---- los dedos ----------------------------------------------------------------------------------------------------
@@ -545,20 +590,22 @@ final class TouchPad extends View {
                 }
                 if (!editing && wheelTapDown(f)) { invalidate(); break; }
                 f.ctl = hit(f.x, f.y);
-                boolean shortcutTouch = !editing && (gameState & RiseGameState.HUNT_HUD) != 0
-                        && f.ctl == null && !hudTaken()
+                boolean shortcutTouch = !editing && cfg.touchOn
+                        && (gameState & (RiseGameState.HUNT_HUD | RiseGameState.MENU | RiseGameState.ITEM_POUCH)) == RiseGameState.HUNT_HUD
+                        && f.ctl == null
                         && buttonHeld(Controls.L) && hudBox(Ctl.HUD_SHORTCUT).contains(f.x, f.y);
-                if (!editing && f.ctl == null && !shortcutTouch) {
+                if (!editing && f.ctl == null) {
                     refreshContent();
                     f.gesture.down(f.x, f.y, getWidth(), getHeight(), contentLeft, contentRight,
-                            getResources().getDisplayMetrics().density, f.down);
+                            getResources().getDisplayMetrics().density, f.down, shortcutTouch);
                 }
-                if (f.ctl == null && !shortcutTouch && !f.gesture.active() && floatingMode()
+                if (f.ctl == null && !f.gesture.active() && floatingMode()
                         && floatingStick.down(f.id, f.x, f.y, getWidth(), getHeight(), radius(Ctl.LSTICK))) {
                     f.ctl = Ctl.LSTICK;
                     invalidate();
                 }
-                if (!editing && cfg.buttonCameraSwipe && f.ctl == null && !shortcutTouch)
+                if (!editing && cfg.buttonCameraSwipe && f.ctl == null
+                        && (!f.gesture.active() || f.gesture.cameraEligible()))
                     f.buttonCameraCandidate = buttonCameraSwipe.down(f.id, buttonHeld(), f.x, f.y, getHeight());
                 if (editing) {
                     selected = f.ctl;
@@ -573,8 +620,8 @@ final class TouchPad extends View {
                     }
                 } else {
                     if (!editing && isWheel(f.ctl)) {
-                        f.wheelOwner = f.ctl;
                         openWheel(f.ctl);
+                        f.wheelOwner = f.ctl;
                     }
                     press(f, true);
                     if (!editing && cfg.buttonCameraSwipe && f.ctl != Ctl.LSTICK && f.ctl != Ctl.RSTICK)
@@ -598,6 +645,7 @@ final class TouchPad extends View {
                                 (f.y - contentTop) / (contentBottom - contentTop));
                         continue;
                     }
+                    if (f.wheelTapOwner != null) continue;
                     if (f.wheelOwner != null && !editing) {
                         int wheel = wheelIndex(f.wheelOwner);
                         int branch = RiseTouchWheel.branch(f.x - cx(f.wheelOwner), f.y - cy(f.wheelOwner), radius(f.wheelOwner));
@@ -677,20 +725,10 @@ final class TouchPad extends View {
                         f.radial = false;
                     } else if (f.wheelTapOwner != null) {
                         int wheel = wheelIndex(f.wheelTapOwner);
-                        int branch = RiseTouchWheel.tapBranch(e.getX(i) - cx(f.wheelTapOwner),
-                                e.getY(i) - cy(f.wheelTapOwner), radius(f.wheelTapOwner));
-                        if (!all && !f.moved && wheel >= 0 && branch == f.wheelTapBranch) {
-                            long command = wheelButton(wheel, branch);
-                            if (command != 0) {
-                                tapInput.add(command, SystemClock.uptimeMillis());
-                                for (Finger owner : fingers)
-                                    if (owner.id >= 0 && owner.wheelOwner == f.wheelTapOwner) {
-                                        owner.mask = 0;
-                                        owner.wheelTapSelected = true;
-                                    }
-                                host.tick();
-                            }
-                        }
+                        f.mask = 0;
+                        if (!all && wheel >= 0) cfg.optional().wheelUsed(wheel, SystemClock.uptimeMillis());
+                        scheduleWheelExpiry();
+                        invalidate();
                     } else if (f.hud) {
                         long tap = f.gesture.up(e.getX(i), e.getY(i), SystemClock.uptimeMillis(), all, f.camera);
                         host.touchPoint(tap != 0 || all ? MotionEvent.ACTION_CANCEL : MotionEvent.ACTION_UP,
@@ -710,7 +748,11 @@ final class TouchPad extends View {
                     buttonCameraSwipe.up(f.id);
                     f.buttonCameraCandidate = false;
                     f.gesture.cancel();
-                    if (f.wheelOwner != null) invalidate();
+                    if (f.wheelOwner != null) {
+                        if (!all) cfg.optional().wheelReleased(wheelIndex(f.wheelOwner), SystemClock.uptimeMillis());
+                        scheduleWheelExpiry();
+                        invalidate();
+                    }
                     f.wheelOwner = null;
                     f.wheelBranch = -1;
                     f.wheelTapOwner = null;
@@ -720,6 +762,7 @@ final class TouchPad extends View {
                     f.ctl = null;
                     f.hud = false;
                 }
+                if (all) { cfg.optional().reset(); removeCallbacks(wheelExpiry); }
                 break;
             }
             default:
@@ -747,6 +790,13 @@ final class TouchPad extends View {
 
     private void press(Finger f, boolean first) {
         Ctl c = f.ctl;
+        if (f.wheelOwner != null)
+            for (Finger branch : fingers)
+                if (branch.id >= 0 && branch.wheelTapOwner == f.wheelOwner) {
+                    f.wheelTapSelected = true;
+                    f.mask = 0;
+                    return;
+                }
         if (c == Ctl.LSTICK || c == Ctl.RSTICK) {
             stickTo(f);
             return;
@@ -758,7 +808,11 @@ final class TouchPad extends View {
             if (f.dirs != 0 && f.dirs != was) host.tick();
             return;
         }
-        if (c == Ctl.MENU || c == Ctl.MOD || c == Ctl.AUTO_ZR || c == Ctl.DPAD_TOGGLE || c == Ctl.PALAMUTE) return;
+        if (c == Ctl.PALAMUTE) {
+            if (first) host.tick();
+            return;
+        }
+        if (c == Ctl.MENU || c == Ctl.MOD || c == Ctl.AUTO_ZR || c == Ctl.DPAD_TOGGLE || c == Ctl.AUTO_RUN_R) return;
         if (cfg.hold[c.ordinal()]) {  // (tap to hold: each new touch flips it; the finger itself presses nothing)
             f.mask = 0;
             if (first) {
@@ -790,8 +844,8 @@ final class TouchPad extends View {
             f.ctl = under;
             f.dirs = 0;
             if (isWheel(under)) {
-                f.wheelOwner = under;
                 openWheel(under);
+                f.wheelOwner = under;
             }
             press(f, true);
         }
@@ -799,10 +853,6 @@ final class TouchPad extends View {
 
     private void release(Finger f, boolean lifted) {
         Ctl c = f.ctl;
-        if (c == Ctl.PALAMUTE && palamute.tap(lifted, f.moved, gameState)) {
-            host.ridePalamute(true);
-            host.tick();
-        }
         if (c == Ctl.DPAD_TOGGLE && lifted && !f.moved) {
             RiseDpadToggle.toggle(cfg);
             if (!cfg.shown[Ctl.DPAD.ordinal()]) {
@@ -816,6 +866,10 @@ final class TouchPad extends View {
         }
         if (c == Ctl.AUTO_ZR && lifted && !f.moved) {
             RiseAutoZrSwitch.toggle(cfg);
+            host.tick();
+            invalidate();
+        }
+        if (c == Ctl.AUTO_RUN_R && lifted && !f.moved && cfg.optional().toggleAutoRun()) {
             host.tick();
             invalidate();
         }
@@ -921,6 +975,7 @@ final class TouchPad extends View {
         radial.update(now, inputActive && !editing && radialVisible);
         long buttons = pulse | tapInput.buttons(now);
         long interaction = 0;
+        boolean rideHeld = false;
         if (!editing)
             for (Ctl c : CONTROLS)
                 if (latched[c.ordinal()] && cfg.hold[c.ordinal()] && active(c)) {
@@ -930,10 +985,11 @@ final class TouchPad extends View {
         int on = 0;
         for (Finger f : fingers) {
             if (f.id < 0 || editing) continue;
+            if (f.ctl == Ctl.PALAMUTE) rideHeld = true;
             if (f.ctl == Ctl.A) {
                 interaction |= f.mask & Controls.A;
                 buttons |= f.mask & ~Controls.A;
-                if (f.wheelBranch >= 0) buttons |= wheelButton(wheelIndex(Ctl.A), f.wheelBranch);
+                if (f.wheelBranch >= 0 && !f.wheelTapSelected) buttons |= wheelButton(wheelIndex(Ctl.A), f.wheelBranch);
             } else buttons |= f.mask;
             long gesture = f.gesture.buttons(now);
             interaction |= gesture & Controls.A;
@@ -943,7 +999,8 @@ final class TouchPad extends View {
         }
         for (Finger f : fingers)
             if (f.id >= 0 && f.camera && !editing) on |= 2;
-        buttons |= palamute.interactionButtons(interaction, gameState, now);
+        buttons |= cfg.optional().interactionButtons(interaction, gameState, now);
+        buttons |= cfg.optional().rideButtons(inputActive && !editing && rideHeld, gameState);
         if (on == 0 && (rx != 0 || ry != 0)) on |= 2;  // (the last swipe's stick going back to the middle)
         sticksOn = on;
         float rightX = rx, rightY = ry;
@@ -952,8 +1009,12 @@ final class TouchPad extends View {
             on |= 2;
             rightX = radial.x(); rightY = radial.y();
         }
-        buttons |= autoZr.buttons(inputActive && !editing && cfg.autoZr,
+        long stickAssist = cfg.optional().stickButtons(inputActive && !editing, gameState, (on & 1) != 0, lx, ly, buttons);
+        buttons |= stickAssist;
+        long manualButtons = buttons;
+        buttons |= autoZr.buttons(inputActive && !editing && stickAssist == 0 && cfg.autoZr && !cfg.optional().replacesAutoZr(),
                 (gameState & RiseGameState.CAN_RUN) != 0, (on & 1) != 0, lx, ly, buttons);
+        buttons |= cfg.optional().runButtons(inputActive && !editing && stickAssist == 0, gameState, (on & 1) != 0, lx, ly, manualButtons);
         if (output.changed(buttons, on, lx, ly, rightX, rightY)) {
             host.send(buttons, on, lx, -ly, rightX, -rightY);  // (al juego, hacia arriba positivo)
         }
@@ -999,6 +1060,7 @@ final class TouchPad extends View {
             boolean down = live && !left && !right && ctl != Ctl.DPAD &&
                     (pressed(ctl) || (latched[k] && cfg.hold[k]));
             down |= !editing && ((ctl == Ctl.AUTO_ZR && cfg.autoZr)
+                    || (ctl == Ctl.AUTO_RUN_R && cfg.optional().autoRunState() == 1)
                     || (ctl == Ctl.DPAD_TOGGLE && cfg.shown[Ctl.DPAD.ordinal()]));
             boolean held = live && ((left && (sticksOn & 1) != 0) || (right && (sticksOn & 2) != 0));
             int dirs = live && ctl == Ctl.DPAD ? dpadHeld() : 0;
@@ -1076,10 +1138,10 @@ final class TouchPad extends View {
         removeCallbacks(cameraStop);
         buttonCameraSwipe.cancel();
         tapInput.cancel();
-        palamute.cancel();
-        host.ridePalamute(false);
         radial.cancel();
         autoZr.reset();
+        cfg.optional().reset();
+        removeCallbacks(wheelExpiry);
         floatingStick.cancel();
         pulse = 0;
         java.util.Arrays.fill(latched, false);
@@ -1096,9 +1158,18 @@ final class TouchPad extends View {
     // The grid's step: a fortieth of the screen's height
     private float gridStep() { return getHeight() / 40f; }
 
+    private boolean barVisible(int i) {
+        return cfg.optional().standaloneCombosVisible() || (i != BAR_ADD && i != BAR_DELETE);
+    }
+
     private RectF barItem(int i) {
         float h = getHeight() * 0.085f, w = getHeight() * 0.17f, gap = h * 0.3f;
-        float total = BAR_ITEMS * w + (BAR_ITEMS - 1) * gap;
+        int count = BAR_ITEMS;
+        if (!cfg.optional().standaloneCombosVisible()) {
+            count -= 2;
+            i -= (i > BAR_ADD ? 1 : 0) + (i > BAR_DELETE ? 1 : 0);
+        }
+        float total = count * w + (count - 1) * gap;
         float x = (getWidth() - total) / 2 + i * (w + gap), y = getHeight() * 0.18f;
         return new RectF(x, y, x + w, y + h);
     }
@@ -1119,6 +1190,7 @@ final class TouchPad extends View {
     // Un toque en la barra: true si era suyo
     private boolean toolbar(float x, float y) {
         for (int i = 0; i < BAR_ITEMS; i++) {
+            if (!barVisible(i)) continue;
             if (!barItem(i).contains(x, y)) continue;
             switch (i) {
                 case BAR_SMALLER:
@@ -1241,25 +1313,55 @@ final class TouchPad extends View {
             if (ease < 1) postInvalidateOnAnimation();
             int selected = -1;
             for (Finger f : fingers)
-                if (f.id >= 0 && f.wheelOwner == owner) selected = f.wheelBranch;
-            drawWheelGlow(canvas, x, y, r, alpha, ease, selected, wheel);
+                if (f.id >= 0 && f.wheelOwner == owner && f.wheelBranch >= 0) selected = f.wheelBranch;
+            for (Finger f : fingers)
+                if (f.id >= 0 && f.wheelTapOwner == owner) selected = f.wheelTapBranch;
+            drawWheelBranches(canvas, owner, wheel, x, y, r, alpha, ease, selected);
+            if (cfg.optional().wheelGlowEnabled()) drawMainWheelGlow(canvas, x, y, r, alpha);
         }
     }
 
-    private void drawWheelGlow(Canvas canvas, float x, float y, float r, int alpha, float ease, int selected, int wheel) {
-        wheelGlowPaint.setStyle(Paint.Style.STROKE);
-        wheelGlowPaint.setStrokeWidth(r * 0.13f);
-        wheelGlowPaint.setStrokeCap(Paint.Cap.ROUND);
-        float ring = r * (1.18f + 0.30f * ease);
-        rect.set(x - ring, y - ring, x + ring, y + ring);
+    private void drawWheelBranches(Canvas canvas, Ctl owner, int wheel, float x, float y, float r, int alpha,
+                                   float ease, int selected) {
         for (int branch = 0; branch < Controls.WHEEL_BUTTONS; branch++) {
-            if (wheelButton(wheel, branch) == 0) continue;
-            boolean active = branch == selected;
-            wheelGlowPaint.setColor(active ? 0xFFF4D27E : 0xFFE2B65C);
-            wheelGlowPaint.setAlpha(Math.max(24, Math.round(alpha * ease * (active ? 0.95f : 0.50f))));
-            canvas.drawArc(rect, -112 + branch * 90, 44, false, wheelGlowPaint);
+            long buttons = wheelButton(wheel, branch);
+            if (buttons == 0) continue;
+            RiseTouchWheel.slot(x, y, r, branch, getWidth(), getHeight(), ease, wheelSlot);
+            float bx = wheelSlot[0], by = wheelSlot[1], sr = wheelSlot[2];
+            if (branch == selected) drawWheelGlow(canvas, bx, by, sr, alpha);
+            android.graphics.Bitmap image = cfg.optional().branchIcon(owner, branch);
+            wheelGlowPaint.setAlpha((int) (alpha * ease));
+            if (image != null) {
+                rect.set(bx - sr, by - sr, bx + sr, by + sr);
+                canvas.drawBitmap(image, null, rect, wheelGlowPaint);
+            } else {
+                wheelGlowPaint.setColor(0xFFF0E4C8);
+                wheelGlowPaint.setAlpha((int) (alpha * ease));
+                wheelGlowPaint.setTextAlign(Paint.Align.CENTER);
+                wheelGlowPaint.setTextSize(sr * .40f);
+                String text = Controls.names(buttons);
+                canvas.drawText(text.length() > 4 ? text.substring(0, 4) : text, bx, by + sr * .15f, wheelGlowPaint);
+            }
         }
-        wheelGlowPaint.setStrokeCap(Paint.Cap.BUTT);
+    }
+
+    private void drawMainWheelGlow(Canvas canvas, float x, float y, float r, int alpha) {
+        wheelGlowPaint.setStyle(Paint.Style.STROKE);
+        wheelGlowPaint.setStrokeWidth(r * .07f);
+        wheelGlowPaint.setColor(cfg.optional().wheelGlowStyle() == 1 ? 0xFF87D9FF : 0xFFE2B65C);
+        wheelGlowPaint.setAlpha(alpha * 3 / 4);
+        canvas.drawCircle(x, y, r * 1.08f, wheelGlowPaint);
+        wheelGlowPaint.setStyle(Paint.Style.FILL);
+    }
+
+    private void drawWheelGlow(Canvas canvas, float x, float y, float r, int alpha) {
+        wheelGlowPaint.setStyle(Paint.Style.STROKE);
+        wheelGlowPaint.setStrokeWidth(r * .16f);
+        wheelGlowPaint.setColor(0xFFE2B65C);
+        for (int i = 1; i <= 4; i++) {
+            wheelGlowPaint.setAlpha(Math.max(26, alpha / (i + 1)));
+            canvas.drawCircle(x, y, r * (1.02f + i * .10f), wheelGlowPaint);
+        }
         wheelGlowPaint.setStyle(Paint.Style.FILL);
     }
 
@@ -1286,6 +1388,8 @@ final class TouchPad extends View {
         Appearance state = artwork[k];
         boolean down = state.down;
         android.graphics.Bitmap picture = cfg.image[k] ? bitmap(ctl) : null;
+        boolean defaultRideIcon = picture == null && ctl == Ctl.PALAMUTE;
+        if (defaultRideIcon) picture = cfg.optional().controlIcon(ctl);
         if (ctl == Ctl.WIREBUG_A || ctl == Ctl.WIREBUG_X || ctl == Ctl.WIREBUG_B) {
             if (picture == null) picture = wirebugAction;
             glyphs.custom(c, x, y, r, cfg.shape[k] == 0 ? 1 : cfg.shape[k], 0,
@@ -1294,11 +1398,11 @@ final class TouchPad extends View {
             if (picture != null) glyphs.keyLabel(c, Controls.names(cfg.buttons(ctl)), x, y + r * 0.55f, r, a);
             return;
         }
-        if (ctl == Ctl.MOD || ctl == Ctl.AUTO_ZR || ctl == Ctl.DPAD_TOGGLE || ctl == Ctl.PALAMUTE) {
+        if (ctl == Ctl.MOD || ctl == Ctl.AUTO_ZR || ctl == Ctl.DPAD_TOGGLE || ctl == Ctl.PALAMUTE || ctl == Ctl.AUTO_RUN_R) {
             glyphs.custom(c, x, y, r, cfg.shape[k] == 0 ? 1 : cfg.shape[k], cfg.icon[k],
-                    cfg.label[k] != null ? cfg.label[k] : ctl == Ctl.MOD ? "MOD" : Controls.label(ctl),
+                    cfg.label[k] != null ? cfg.label[k] : ctl == Ctl.MOD ? "MOD" : ctl == Ctl.AUTO_RUN_R ? "跑" : Controls.label(ctl),
                     false, down, a, Controls.COLOR_FILLS[cfg.color[k]], picture,
-                    cfg.outline[k] / 100f, cfg.fit[k]);
+                    cfg.outline[k] / 100f, defaultRideIcon || cfg.fit[k]);
             return;
         }
         if (ctl == Ctl.MENU && cfg.styled(ctl)) {  // (its gear, unless it has an icon or a label)
@@ -1385,6 +1489,7 @@ final class TouchPad extends View {
         barText.setTextSize(getHeight() * 0.034f);
         barText.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.SERIF, android.graphics.Typeface.BOLD));
         for (int i = 0; i < BAR_ITEMS; i++) {
+            if (!barVisible(i)) continue;
             RectF b = barItem(i);
             barPaint.setStyle(Paint.Style.FILL);
             barPaint.setColor(i == BAR_DONE ? 0xF0E2B65C : 0xF0281010);

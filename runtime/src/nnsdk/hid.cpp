@@ -17,6 +17,10 @@
 
 #include "nnsdk/runtime.h"
 #include "nnsdk/types.h"
+#if __has_include("gyro_motion/motion.h")
+#include "gyro_motion/motion.h"
+#define RISE_OPTIONAL_GYRO 1
+#endif
 
 namespace nn::util {
 
@@ -400,6 +404,15 @@ void GetSixAxisSensorState(SixAxisSensorState* out, const SixAxisSensorHandle& h
     out->acceleration[2] = -1.0f;
     out->direction[0] = out->direction[4] = out->direction[8] = 1.0f;
     out->attributes = 1;
+#ifdef RISE_OPTIONAL_GYRO
+    rise_motion::State motion;
+    if (rise_motion_read(&motion)) {
+        std::copy_n(motion.acceleration, 3, out->acceleration);
+        std::copy_n(motion.angular_velocity, 3, out->angular_velocity);
+        std::copy_n(motion.angle, 3, out->angle);
+        std::copy_n(motion.direction, 9, out->direction);
+    }
+#endif
 }
 
 // La misma cuenta que el SDK: las cuatro estimaciones de (x, y, z, w) a partir de la matriz de dirección, se queda la

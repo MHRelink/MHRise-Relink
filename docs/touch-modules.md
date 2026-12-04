@@ -13,16 +13,17 @@ replace existing I2F black-line fixes, or attempt the deferred moving-scene flic
 | Auto ZR | android/java/io/github/iamwilmar/mhriseport/RiseAutoZr.java | One-third touch-stick travel, sheathed weapon, gameplay input enabled; native ZR with hysteresis. Action buttons suspend it. |
 | Auto ZR switch | RiseAutoZrSwitch.java | Separate on-screen control and settings switch; saved in controls preferences and layout exports. |
 | Custom action bars | Controls.java, SettingsMenu.java | Each of the existing 20 layouts contains a base bar and 13 custom bars. Each bar saves button positions, styles, combos and wheel mappings; controller binding selectors stay global. |
-| Action wheels | RiseTouchWheel.java, TouchPad.java | A, X and ZL can each show four branches mapped to existing combo slots 1–8. Dragging holds a branch with its main button; tapping an open branch sends a short pulse. Cancel, layout changes and pause release all wheel inputs. Original Auto ZR remains unchanged. |
+| Action wheels | RiseTouchWheel.java, TouchPad.java | Touch controls → Action wheels has three collapsed A / X / ZR rows; expand one to edit its switch and four combo branches. Existing wheel assignments stay saved per action bar. A selected branch replaces the primary output. Cancel, layout changes and pause release all wheel inputs. Original Auto ZR remains unchanged. |
 | DSH screen gestures | RiseDshGesture.java, TouchPad.java | Replaces Java dispatch to the former direct menu/item-pouch pointer and hunt item-bar gesture. A blank right-side touch supports camera swipe or tap-to-A; eligible left-side zones provide latched D-pad directions or tap/long-press A. Button-assisted camera swipe remains available while a game button is held. The existing physical/virtual left stick and this project's Auto ZR path remain in place. |
-| Action-wheel taps | RiseTouchWheel.java, TouchPad.java | Tapping an open A, X or ZL wheel branch queues its mapped combo through tapInput; held branches merge with the owner button. |
+| Shortcut-palette swipe | RiseDshGesture.java, TouchPad.java | Reuses the stable-1340 APK's dominant-axis D-pad swipe, strict max(screen height × 0.06, 40 px) threshold and direction latch until release. Holding L and starting inside the edited shortcut-palette bounds selects this input even after moving the palette outside its original left-side zone. Directional gestures keep ownership over button-assisted camera swipe; other fingers release independently. |
+| Action-wheel branches (141) | RiseTouchWheel.java, TouchPad.java, modules/wheel_icons | Uses the reference 141's four original direction PNGs, 1.7r spacing, .72r branch radius, screen-edge clamping, 170ms expansion and selected gold rings. Drawing and touch hits share animated geometry. An open branch sends its combo on DOWN and holds it until UP; no extra release-time pulse or primary button is added. The current custom pictures remain higher priority. |
 | Game-state bridge | runtime/src/loader/rise_game_state.lua.h, rise_touch.cpp | Uses the existing verified PlayerManager update entry; independent built-in Lua state, no user script or MOD UI needed. |
 | D-pad visibility | RiseDpadToggle.java | Dedicated shortcut toggles the existing D-pad; hiding it releases its held directions. |
 | Floating left stick | RiseFloatingStick.java | A touch in the left movement area creates a temporary stick; releasing hides it. Turning the mode off restores the fixed stick and its saved position. |
 | Map layout | RiseMapLayout.java, TouchPad.java, rise_map_layout.lua.h | The editor and drag conversion use the actual game content rectangle relative to the overlay, then apply the renderer's aspect-ratio letterboxing. The quest minimap still moves through its own game View transform. |
 | Item-bar layout | RiseItemBarLayout.java, rise_item_layout.lua.h | The item handle moves `_ItemPanel`'s View once so its attached contents keep their game-defined layout; the independent action prompt remains fixed. |
 | Game shortcut-ring touch | RiseRadialTouch.java, rise_radial_touch.lua.h | Reads the visible ring's actual center and icon positions. Touching an icon and lifting selects its direction through L and the right stick, using the game's Type1 release or Type2 R3 confirmation setting. The ring gets first chance to claim overlapping touch-control areas; other touches keep their normal routing. Menu, pause, layout changes and cancellation clear the operation; MOD windows keep priority. |
-| Village Palamute button | RisePalamuteRide.java, rise_palamute_ride.cpp/.h, rise_palamute_ride.lua.h | An independent editable Ride / 骑狗 button appears in the village with the weapon sheathed. One tap requests the game's available ride action through ActionSlider without synthesizing A; the request retries briefly and logs the failed stage. Ordinary village touch A remains a short interaction; combo and physical-controller input retain their mappings. |
+| Palamute button (141) | modules/palamute_ride/RisePalamuteRide.java, assets/palamute_141.png, tests | An independent editable blue-dog button reuses the PALAMUTE layout slot in the village and quests with the weapon sheathed. It follows the actual 141 input: hold the button to output A and release to stop; it is not a one-tap ride request. The former ride-specific Lua/JNI/ActionSlider path is removed. Ordinary village touch A is limited to 100ms; combo and physical-controller input retain their mappings. Delete the single module directory and rebuild to remove the feature. |
 | HUD editor | RiseHudEditor.java, rise_hud_layout.cpp/.h, the six rise_*_layout.lua.h scripts | Handle order, geometry, home positions, viewport conversion and drag clamping live in the editor module. All six game HUD handles use the actual game viewport, including letterbox offsets; the native game-position transforms remain in their own module. |
 | Wirebug and quest-book layout | RiseWirebugLayout.java, rise_quest_layout.lua.h | Independent editor handles and transforms; the JP HUD's `root_HunterWire` and quest target's `_pnl_top` are moved separately. |
 | Weapon scroll / 技书 | RiseWeaponScrollLayout.java, rise_weapon_scroll_layout.lua.h | One editor handle moves the dedicated weapon-technique View once; its scroll icon, diamond base and prompts retain their game-defined relative positions. Other HUD Views remain independent. |
@@ -125,3 +126,35 @@ measurement has been made, so no numerical HEAT improvement is claimed.
 The provided JP main was checked against the expanded image with all three NSO segment SHA-256
 hashes. Build success and host mocks do not prove in-game behavior. Menu-state timing, target
 camera behavior, HUD hit regions, real FPS and graphics behavior still need device validation.
+
+## Optional feature modules (2026-12-04)
+
+The selected wheel retention, unified auto-running and features 4–17 live in independent `modules/` directories.
+See [module map and removal procedure](../modules/README.md). The fixed Java bridge uses optional
+class loading; native callers use conditional includes. Both Java and native build inputs follow
+the directories that still exist. Runtime reset releases input only; it preserves saved layouts,
+controller bindings, switches and images. Layout ZIPs include module settings and bounded PNG assets.
+
+`modules/auto_run` owns one run switch and follows the game's selected R/ZR run key. It retains
+the original two button layout slots and legacy preferences for removal fallback; deleting the
+module restores the old Auto ZR path without changing other modules.
+
+`modules/bow_stick_x` independently recognizes the equipped bow and holds the game's selected
+charge key only with the weapon drawn while the touch left stick moves beyond its configured deadzone. It reads the
+same operation-type decision and shooting shoulder getter as BowReadyShot: X for portable
+controls, otherwise R or ZR according to the game's shoulder swap. Centering, menus, the
+item wheel, sheathing and manual actions release its output. Sheathed movement can run using the existing auto-run switch and mode. Any stick-assist output suspends both
+automatic run paths without changing their switches. Removing the directory removes its
+weapon/control-mode probe and charge action without changing other modules or saved layouts.
+
+`modules/combo_branches_only` removes standalone combo touch buttons in play and layout editing,
+and hides their Add/Delete/Copy/appearance entries. A/X/ZR wheel branches continue to resolve
+the original combo slots; controller/keyboard bindings and stored layout data remain intact.
+Deleting this module directory restores the original standalone-button policy on rebuild.
+
+`modules/ammo_hud_layout` adds the independent Ammo / 子弹袋 handle to the existing HUD editor.
+It moves the dedicated quest bullet/coating HUD View once, keeping descendant panels and contents
+in the same coordinate space. Its Java file owns the handle geometry; its Lua file owns the
+game-node lookup and transform state. Removing this directory and rebuilding hides that handle
+and drops native slot 6; the original six slots and saved control identifiers remain intact.
+See its [evidence and device-validation limits](../modules/ammo_hud_layout/evidence.md).

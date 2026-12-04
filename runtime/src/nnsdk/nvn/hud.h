@@ -39,6 +39,9 @@ struct Buffer;
 // Held by the submission slot until its fence completes.
 struct Uploads {
     std::shared_ptr<Buffer> counter, panel;
+#if __has_include("performance_hud/performance_hud.h")
+    std::shared_ptr<void> performance;
+#endif
 };
 void record(Uploads& uploads, VkCommandBuffer cmd, VkImage image, VkExtent2D extent, VkFormat format);
 

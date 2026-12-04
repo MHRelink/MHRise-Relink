@@ -42,12 +42,12 @@ final class Controls {
         LSTICK, RSTICK, DPAD, A, B, X, Y, L, R, ZL, ZR, MINUS, PLUS, L3, R3, MENU, MOD, AUTO_ZR,
         DPAD_TOGGLE, HUD_MAP, HUD_ITEMS, COMBO1, COMBO2, COMBO3, COMBO4,
         COMBO5, COMBO6, COMBO7, COMBO8, HUD_WIREBUG, HUD_SCROLL, HUD_RADIAL, HUD_SHORTCUT,
-        WIREBUG_A, WIREBUG_X, WIREBUG_B, PALAMUTE;
+        WIREBUG_A, WIREBUG_X, WIREBUG_B, PALAMUTE, AUTO_RUN_R, HUD_AMMO;
 
         boolean combo() { return ordinal() >= COMBO1.ordinal() && ordinal() <= COMBO8.ordinal(); }
         int comboIndex() { return ordinal() - COMBO1.ordinal(); }
         boolean hud() { return this == HUD_MAP || this == HUD_ITEMS || this == HUD_WIREBUG || this == HUD_SCROLL
-                || this == HUD_RADIAL || this == HUD_SHORTCUT; }
+                || this == HUD_RADIAL || this == HUD_SHORTCUT || this == HUD_AMMO; }
     }
 
     // La disposición tradicional: la de un mando, con todo a la vista. Sticks arriba a la izquierda y abajo a la derecha
@@ -91,6 +91,8 @@ final class Controls {
         {0.8887f, 0.3139f, 1}, // WIREBUG_X
         {0.8887f, 0.6000f, 1}, // WIREBUG_B
         {0.36f, 0.50f, 0.8f}, // PALAMUTE
+        {0.045f, 0.50f, 0.8f}, // AUTO_RUN_R
+        {RiseHudEditor.homeX(Ctl.HUD_AMMO), RiseHudEditor.homeY(Ctl.HUD_AMMO), 1}, // HUD_AMMO (optional)
     };
 
     // Combos are also the layout editor's added buttons (Add, or Copy as a new button): every button on the screen
@@ -157,12 +159,16 @@ final class Controls {
     int rightAxes = 0;      // 0 según el mando, 1 Z/RZ, 2 RX/RY (android_main.cpp: kAxes*)
 
     private final SharedPreferences prefs;
+    private final RiseOptionalModules optional;
+
+    RiseOptionalModules optional() { return optional == null ? RiseOptionalModules.EMPTY : optional; }
 
     Controls(Context context) {
         prefs = context.getSharedPreferences("controles", Context.MODE_PRIVATE);
         images = new java.io.File(context.getFilesDir(), "touch_images");
         resetLayout();
         load();
+        optional = new RiseOptionalModules(prefs, context);
     }
 
     // Everything shows except the right stick: camera swipe turns the camera instead (Show / hide brings it back)
@@ -218,12 +224,14 @@ final class Controls {
             case AUTO_ZR: return "Auto ZR";
             case DPAD_TOGGLE: return "D-pad ±";
             case PALAMUTE: return "Ride / 骑狗";
+            case AUTO_RUN_R: return "Auto run / 自动跑";
             case HUD_MAP: return "Map / 地图";
             case HUD_ITEMS: return "Items / 道具袋";
             case HUD_WIREBUG: return "Wirebug / 翔虫";
             case HUD_SCROLL: return "Weapon scroll / 技书";
             case HUD_RADIAL: return "Radial / 轮盘";
             case HUD_SHORTCUT: return "Shortcut / 快捷栏";
+            case HUD_AMMO: return "Ammo / 子弹袋";
             case WIREBUG_A: return "Wirebug A / 翔虫 A";
             case WIREBUG_X: return "Wirebug X / 翔虫 X";
             case WIREBUG_B: return "Wirebug B / 翔虫 B";
@@ -314,6 +322,8 @@ final class Controls {
         float[] radial = place[Ctl.HUD_RADIAL.ordinal()], shortcut = place[Ctl.HUD_SHORTCUT.ordinal()];
         radial[0] = RiseRadialLayout.x(radial[0]); radial[1] = RiseRadialLayout.y(radial[1]);
         shortcut[0] = RiseShortcutLayout.x(shortcut[0]); shortcut[1] = RiseShortcutLayout.y(shortcut[1]);
+        float[] ammo = place[Ctl.HUD_AMMO.ordinal()];
+        RiseHudEditor.move(Ctl.HUD_AMMO, ammo[0], ammo[1], 0, 0, 1, 1, ammo);
     }
 
     private void loadActionBars() {
@@ -369,7 +379,7 @@ final class Controls {
         resetWheels();
         Arrays.fill(label, null);
         boolean[] wirebugs = new boolean[3];
-        boolean palamute = false;
+        boolean palamute = false, autoRunR = false, ammo = false;
         for (String item : snapshot.split(";")) {
             String[] kv = item.split(":", 2);
             if (kv.length != 2) continue;
@@ -406,6 +416,8 @@ final class Controls {
                     if (c == Ctl.WIREBUG_X) wirebugs[1] = true;
                     if (c == Ctl.WIREBUG_B) wirebugs[2] = true;
                     if (c == Ctl.PALAMUTE) palamute = true;
+                    if (c == Ctl.AUTO_RUN_R) autoRunR = true;
+                    if (c == Ctl.HUD_AMMO) ammo = true;
                 }
             } catch (RuntimeException ignored) {
                 // A damaged stored profile leaves that part of the current layout unchanged.
@@ -415,6 +427,8 @@ final class Controls {
         if (!wirebugs[1]) resetControl(Ctl.WIREBUG_X);
         if (!wirebugs[2]) resetControl(Ctl.WIREBUG_B);
         if (!palamute) resetControl(Ctl.PALAMUTE);
+        if (!autoRunR) resetControl(Ctl.AUTO_RUN_R);
+        if (!ammo) resetControl(Ctl.HUD_AMMO);
         clampHudPositions();
     }
 
@@ -498,21 +512,31 @@ final class Controls {
     }
 
     // A control's picture (a PNG the app made from the player's image, at most 256 pixels a side)
-    java.io.File imageFile(Ctl c) { return new java.io.File(images, c.name() + ".png"); }
+    java.io.File imageFile(Ctl c) {
+        java.io.File override = optional().controlImage(c);
+        return override != null ? override : new java.io.File(images, c.name() + ".png");
+    }
 
     void setImage(Ctl c, android.graphics.Bitmap bitmap) throws java.io.IOException {
-        images.mkdirs();
-        java.io.File tmp = new java.io.File(images, c.name() + ".png.new");
+        java.io.File target = imageFile(c);
+        target.getParentFile().mkdirs();
+        java.io.File tmp = new java.io.File(target.getParentFile(), c.name() + ".png.new");
         try (java.io.FileOutputStream out = new java.io.FileOutputStream(tmp)) {
             if (!bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)) throw new java.io.IOException("PNG");
         }
-        if (!tmp.renameTo(imageFile(c))) throw new java.io.IOException("rename");
+        if (!tmp.renameTo(target)) throw new java.io.IOException("rename");
         image[c.ordinal()] = true;
         imageVersion++;
+        java.io.File base = new java.io.File(images, c.name() + ".png");
+        if (!target.equals(base)) {
+            images.mkdirs();
+            java.nio.file.Files.copy(target.toPath(), base.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        }
     }
 
     void clearImage(Ctl c) {
         imageFile(c).delete();
+        new java.io.File(images, c.name() + ".png").delete();
         image[c.ordinal()] = false;
         imageVersion++;
     }
@@ -554,6 +578,9 @@ final class Controls {
             bars.put(bar);
         }
         o.put("actionBars", bars);
+        org.json.JSONObject extensions = new org.json.JSONObject();
+        optional().exportTo(extensions);
+        o.put("optionalModules", extensions);
         return o;
     }
 
@@ -564,6 +591,16 @@ final class Controls {
     }
 
     java.io.File imagesDir() { return images; }
+
+    void mirrorOptionalImages() throws java.io.IOException {
+        images.mkdirs();
+        for (Ctl c : Ctl.values()) {
+            java.io.File source = imageFile(c), base = new java.io.File(images, c.name() + ".png");
+            if (source.equals(base)) continue;
+            if (source.isFile()) java.nio.file.Files.copy(source.toPath(), base.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            else java.nio.file.Files.deleteIfExists(base.toPath());
+        }
+    }
 
     // What toJson wrote (another phone's too: places are fractions of the screen). Unknown controls are skipped and
     // missing ones keep their place; the pictures are put in place by the caller.
@@ -605,6 +642,7 @@ final class Controls {
         }
         readActionBars(o);
         clampHudPositions();
+        optional().importFrom(o.optJSONObject("optionalModules"), o);
     }
 
     private void readActionBars(org.json.JSONObject o) throws org.json.JSONException {
@@ -670,7 +708,7 @@ final class Controls {
     // the d-pad or the menu)
     static boolean isButton(Ctl c) {
         return c != null && c != Ctl.LSTICK && c != Ctl.RSTICK && c != Ctl.DPAD && c != Ctl.MENU && c != Ctl.MOD
-                && c != Ctl.AUTO_ZR && c != Ctl.DPAD_TOGGLE && c != Ctl.PALAMUTE && !c.hud();
+                && c != Ctl.AUTO_ZR && c != Ctl.DPAD_TOGGLE && c != Ctl.PALAMUTE && c != Ctl.AUTO_RUN_R && !c.hud();
     }
 
     static boolean isStick(Ctl c) { return c == Ctl.LSTICK || c == Ctl.RSTICK; }
@@ -716,7 +754,7 @@ final class Controls {
                 out[n++] = comboPad[i];
                 out[n++] = combo[i];
             }
-        return java.util.Arrays.copyOf(out, n);
+        return appendBindings(java.util.Arrays.copyOf(out, n), optional().padCombos(), true);
     }
 
     // The button mapping for the loader: pairs (keycode, the buttons it presses)
@@ -733,7 +771,29 @@ final class Controls {
             out[n++] = comboKey[i];
             out[n++] = combo[i];
         }
-        return java.util.Arrays.copyOf(out, n);
+        return appendBindings(java.util.Arrays.copyOf(out, n), optional().keyCombos(), false);
+    }
+
+    private static long[] appendBindings(long[] base, long[] extra, boolean chords) {
+        long[] result = java.util.Arrays.copyOf(extra, base.length + extra.length);
+        int size = extra.length;
+        for (int i = 0; i < base.length; i += 2) {
+            boolean replaced = false;
+            if (!chords) for (int k = 0; k < extra.length; k += 2) if (extra[k] == base[i]) replaced = true;
+            if (!replaced) { result[size++] = base[i]; result[size++] = base[i + 1]; }
+        }
+        result = java.util.Arrays.copyOf(result, size);
+        if (chords) {
+            for (int i = 2; i < result.length; i += 2) {
+                long key = result[i], value = result[i + 1];
+                int at = i;
+                while (at >= 2 && Long.bitCount(result[at - 2]) < Long.bitCount(key)) {
+                    result[at] = result[at - 2]; result[at + 1] = result[at - 1]; at -= 2;
+                }
+                result[at] = key; result[at + 1] = value;
+            }
+        }
+        return result;
     }
 
     // A controller key's name in the menu ("A", "L1", "Start", "D-pad up"…)

@@ -34,12 +34,27 @@ public final class RiseTouchModulesTest {
         equal(-1, RiseTouchWheel.branch(0, 0, 10), "wheel center does not select");
         equal(-1, RiseTouchWheel.branch(Float.NaN, 20, 10), "invalid wheel point does not select");
         equal(-1, RiseTouchWheel.branch(20, 0, 0), "invalid wheel size does not select");
-        equal(0, RiseTouchWheel.tapBranch(0, -1.3f, 1), "tap hits the visible up branch ring");
-        equal(1, RiseTouchWheel.tapBranch(1.3f, 0, 1), "tap hits the visible right branch ring");
-        equal(2, RiseTouchWheel.tapBranch(0, 1.3f, 1), "tap hits the visible down branch ring");
-        equal(3, RiseTouchWheel.tapBranch(-1.3f, 0, 1), "tap hits the visible left branch ring");
-        equal(-1, RiseTouchWheel.tapBranch(0, -.6f, 1), "tap outside branch ring is ignored");
-        equal(-1, RiseTouchWheel.tapBranch(0, -2, 1), "tap outside expanded ring is ignored");
+        float[] wheelSlot = new float[3];
+        for (int branch = 0; branch < Controls.WHEEL_BUTTONS; branch++) {
+            RiseTouchWheel.slot(500, 300, 40, branch, 1280, 720, 1, wheelSlot);
+            float x = 500 + (branch == 1 ? 68 : branch == 3 ? -68 : 0);
+            float y = 300 + (branch == 2 ? 68 : branch == 0 ? -68 : 0);
+            check(Math.abs(wheelSlot[0] - x) < .001f && Math.abs(wheelSlot[1] - y) < .001f
+                            && Math.abs(wheelSlot[2] - 28.8f) < .001f,
+                    "141 branches use 1.7r distance and .72r size");
+            check(RiseTouchWheel.contains(x + 28.7f, y, wheelSlot), "visible branch outer edge can be pressed");
+            check(!RiseTouchWheel.contains(x + 28.9f, y, wheelSlot), "outside branch circle is ignored");
+            check(!RiseTouchWheel.contains(x + 28, y + 28, wheelSlot), "transparent bounding-box corners are ignored");
+        }
+        RiseTouchWheel.slot(500, 300, 40, 0, 1280, 720, 1, wheelSlot);
+        check(RiseTouchWheel.contains(500, 204, wheelSlot), "outer branch beyond the old 1.75r ring is clickable");
+        check(!RiseTouchWheel.contains(Float.NaN, 232, wheelSlot), "invalid touch cannot hit a branch");
+        RiseTouchWheel.slot(500, 300, 40, 0, 1280, 720, 0, wheelSlot);
+        check(Math.abs(wheelSlot[1] - 276.2f) < .001f && Math.abs(wheelSlot[2] - 17.28f) < .001f,
+                "141 animation starts at 35 percent distance and 60 percent size");
+        RiseTouchWheel.slot(20, 700, 40, 2, 1280, 720, 1, wheelSlot);
+        check(Math.abs(wheelSlot[0] - 36.8f) < .001f && Math.abs(wheelSlot[1] - 683.2f) < .001f,
+                "branch drawing and hit-test clamp to a radius-plus-eight screen margin");
         check(RiseTouchWheel.expansion(100, 100) == 0 &&
                 Math.abs(RiseTouchWheel.expansion(185, 100) - .75f) < .001f &&
                 RiseTouchWheel.expansion(270, 100) == 1, "wheel branches ease out over 170 ms");
@@ -57,6 +72,8 @@ public final class RiseTouchModulesTest {
                 "unmapped wheel branch keeps the X primary button");
         equal(0, RiseTouchWheel.commandOrPrimary(Controls.X, 0, true),
                 "tap-selected X wheel suppresses the primary while its finger remains down");
+        equal(0, RiseTouchWheel.commandOrPrimary(Controls.X, Controls.B, true),
+                "old main finger cannot add a second branch after another finger selected one");
         equal(0, RiseTouchWheel.button(wheelMap, 3, wheelCombos), "out-of-range wheel combo is empty");
         equal(0, RiseTouchWheel.button(wheelMap, -1, wheelCombos), "wheel center has no combo");
         equal(0, RiseTouchWheel.button(new int[] {0}, 0, wheelCombos), "unassigned wheel slot is empty");

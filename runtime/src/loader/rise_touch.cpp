@@ -1,5 +1,4 @@
 #include "loader/rise_touch.h"
-#include "loader/rise_palamute_ride.h"
 #include "loader/application_lua.h"
 #include "loader/live_read.h"
 #include "loader/lua_values.h"
@@ -30,12 +29,23 @@ constexpr char game_state[] =
 constexpr char radial_script[] =
 #include "rise_radial_touch.lua.h"
 ;
+#if __has_include("auto_run/run_mode.lua.h")
+constexpr char run_mode_script[] =
+#include "auto_run/run_mode.lua.h"
+;
+#endif
+#if __has_include("bow_stick_x/bow_state.lua.h")
+constexpr char bow_state_script[] =
+#include "bow_stick_x/bow_state.lua.h"
+;
+#endif
 struct Runtime {
     rise::ReadFrame frame;
     std::unique_ptr<lua_State, decltype(&lua_close)> vm{luaL_newstate(), lua_close};
     int state = LUA_NOREF;
     int radial_geometry = LUA_NOREF;
-    int palamute_ride = LUA_NOREF;
+    int run_mode = LUA_NOREF;
+    int bow_state = LUA_NOREF;
     std::string last_error;
     Runtime(const Module &main, rise::Tdb &db, uintptr_t context, uintptr_t manager, uintptr_t base)
         : frame{main, db, context, manager, base} {
@@ -47,8 +57,12 @@ struct Runtime {
         rise::open_live_read(L, frame);
         state = load(game_state);
         radial_geometry = load(radial_script);
-        palamute_ride = rise_palamute_ride::load(L);
-        if (palamute_ride == LUA_NOREF) error();
+#if __has_include("auto_run/run_mode.lua.h")
+        run_mode = load(run_mode_script);
+#endif
+#if __has_include("bow_stick_x/bow_state.lua.h")
+        bow_state = load(bow_state_script);
+#endif
     }
     int load(const char *code) {
         auto *L = vm.get();
@@ -101,28 +115,23 @@ void update(const Module &main, rise::Tdb &db, uintptr_t context, uintptr_t mana
             if (lua_pcall(L, 0, 1, 0)) r.error();
             else { result = unsigned(lua_tointeger(L, -1)); lua_pop(L, 1); }
         }
-        const int ride_code = rise_palamute_ride::update(L, r.palamute_ride,
-                (result & (Village | CanRun)) == (Village | CanRun) && !(result & (Menu | ItemPouch)));
-        if (ride_code != rise_palamute_ride::NoRequest) {
-            static int64_t last_ride_log_at = 0;
-            static int last_ride_log_code = -1;
-            if (ride_code == 0) {
-                __android_log_print(ANDROID_LOG_INFO, "RisePalamute", "Ride action invoked");
-            } else if (ride_code == rise_palamute_ride::Expired) {
-                __android_log_print(ANDROID_LOG_WARN, "RisePalamute", "Ride request expired before an action became available");
-            } else if (ride_code == rise_palamute_ride::LuaError) {
-                r.error();
-            } else if (ride_code != last_ride_log_code || now - last_ride_log_at >= 1000) {
-                static constexpr const char *ride_errors[] = {
-                    "success", "game is not in village", "player input is blocked", "item pouch is open",
-                    "ActionSlider is unavailable", "ActionSlider list is invalid", "no available ride action",
-                    "multiple ride actions matched", "ActionSlider method call failed", "ride action invocation failed",
-                    "ride Lua call failed"
-                };
-                const char *reason = ride_code >= 1 && ride_code <= 10 ? ride_errors[ride_code] : "invalid ride result";
-                __android_log_print(ANDROID_LOG_WARN, "RisePalamute", "Ride request retry: %s", reason);
-                last_ride_log_at = now;
-                last_ride_log_code = ride_code;
+        if ((result & CanRun) && !(result & (Menu | ItemPouch)) && r.run_mode != LUA_NOREF) {
+            lua_rawgeti(L, LUA_REGISTRYINDEX, r.run_mode);
+            if (lua_pcall(L, 0, 1, 0)) r.error();
+            else {
+                const auto mode = lua_tointeger(L, -1);
+                if (mode == RunR || mode == RunZr) result |= unsigned(mode);
+                lua_pop(L, 1);
+            }
+        }
+        if ((result & HuntHud) && !(result & (Menu | ItemPouch | Loading)) && r.bow_state != LUA_NOREF) {
+            lua_rawgeti(L, LUA_REGISTRYINDEX, r.bow_state);
+            if (lua_pcall(L, 0, 1, 0)) r.error();
+            else {
+                const auto bow = lua_tointeger(L, -1);
+                if (bow == (Bow | BowChargeR) || bow == (Bow | BowChargeX) || bow == (Bow | BowChargeZr))
+                    result |= unsigned(bow);
+                lua_pop(L, 1);
             }
         }
         std::array<float, 5> geometry{};
