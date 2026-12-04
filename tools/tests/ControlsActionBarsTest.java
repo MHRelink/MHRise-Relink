@@ -67,7 +67,7 @@ public final class ControlsActionBarsTest {
                 case "actionBarCombo": value = new long[Controls.ACTION_BARS][Controls.COMBOS]; break;
                 case "wheelCombo": value = new int[Controls.WHEELS][Controls.WHEEL_BUTTONS]; break;
                 default:
-                    int size = name.equals("actionBarLayout") ? Controls.ACTION_BARS
+                    int size = name.equals("actionBarLayout") || name.equals("actionBarName") ? Controls.ACTION_BARS
                             : name.equals("wheelEnabled") ? Controls.WHEELS
                             : name.equals("mapKey") ? Controls.BUTTONS.length
                             : name.equals("combo") || name.equals("comboPad") || name.equals("comboKey") ? Controls.COMBOS
@@ -104,7 +104,50 @@ public final class ControlsActionBarsTest {
         return array;
     }
 
+    private static void withoutActionBars() throws Exception {
+        check(Controls.ACTION_BARS == 21 && Controls.actionBarCount() == 14,
+                "removing the module hides extra bars without shrinking storage");
+        Map<String, Object> values = new HashMap<>();
+        Controls cfg = controls(values);
+        int a = Controls.Ctl.A.ordinal();
+        cfg.combo[0] = Controls.A;
+        cfg.place[a][0] = .7f;
+        call(cfg, "loadActionBars", new Class<?>[0]);
+        String base = cfg.actionBarLayout[0];
+        cfg.activeActionBar = 20;
+        cfg.combo[0] = Controls.B;
+        cfg.place[a][0] = .4f;
+        cfg.actionBarName[20] = "弓箭栏";
+        cfg.saveNow();
+        String extra = cfg.actionBarLayout[20];
+        Controls loaded = controls(values);
+        call(loaded, "load", new Class<?>[0]);
+        check(loaded.activeActionBar == 0 && loaded.combo[0] == Controls.A && loaded.place[a][0] == .7f,
+                "an active hidden bar falls back to the saved base layout and combination");
+        loaded.saveNow();
+        check(base.equals(values.get("action_bar_layout_0")) && extra.equals(values.get("action_bar_layout_20"))
+                        && "弓箭栏".equals(values.get("action_bar_name_20"))
+                        && loaded.actionBarCombo[20][0] == Controls.B,
+                "saving after removal preserves both the base and the hidden extra data");
+        Object[] bars = new Object[Controls.ACTION_BARS];
+        bars[0] = json("layout", base, "buttons", array(Controls.A));
+        bars[20] = json("name", "弓箭栏", "layout", extra, "buttons", array(Controls.B));
+        read(loaded, json("activeActionBar", 20, "actionBars", array(bars)));
+        check(loaded.activeActionBar == 0 && loaded.combo[0] == Controls.A && loaded.place[a][0] == .7f
+                        && extra.equals(loaded.actionBarLayout[20]) && "弓箭栏".equals(loaded.actionBarName[20])
+                        && loaded.actionBarCombo[20][0] == Controls.B,
+                "imports retain hidden slots while restoring the visible base");
+        boolean rejected = false;
+        try { loaded.useActionBar(14); } catch (IllegalArgumentException expected) { rejected = true; }
+        check(rejected, "the first hidden bar has no selection entry");
+        System.out.println("Action-bar removal preserves all twenty-one stored slots: OK");
+    }
+
     public static void main(String[] args) throws Exception {
+        if (args.length > 0 && args[0].equals("--without-action-bars")) {
+            withoutActionBars();
+            return;
+        }
         Map<String, Object> values = new HashMap<>();
         Controls cfg = controls(values);
         boolean targetLockRemoved = false;
@@ -116,10 +159,9 @@ public final class ControlsActionBarsTest {
         int a = Controls.Ctl.A.ordinal(), combo1 = Controls.Ctl.COMBO1.ordinal();
         int wirebugA = Controls.Ctl.WIREBUG_A.ordinal(), wirebugX = Controls.Ctl.WIREBUG_X.ordinal(),
                 wirebugB = Controls.Ctl.WIREBUG_B.ordinal();
-        check(cfg.buttons(Controls.Ctl.WIREBUG_A) == (Controls.ZL | Controls.A) &&
-                cfg.buttons(Controls.Ctl.WIREBUG_X) == (Controls.ZL | Controls.X) &&
-                cfg.buttons(Controls.Ctl.WIREBUG_B) == (Controls.ZL | Controls.B),
-                "wirebug buttons send ZL+A, ZL+X and ZL+B");
+        for (Controls.Ctl control : new Controls.Ctl[]{Controls.Ctl.WIREBUG_A, Controls.Ctl.WIREBUG_X,
+                Controls.Ctl.WIREBUG_B, Controls.Ctl.WIREBUG_XA})
+            check(cfg.buttons(control) == 0, "wirebug buttons have no output without their module");
         cfg.combo[0] = Controls.A | Controls.X;
         cfg.label[combo1] = "Counter";
         cfg.comboPad[0] = Controls.L | Controls.R;
@@ -176,6 +218,30 @@ public final class ControlsActionBarsTest {
                 json("layout", stored, "buttons", array(Controls.B)))));
         check(loaded.activeActionBar == 1 && loaded.combo[0] == Controls.B && "第十三栏".equals(loaded.label[a]), "JSON bar payload restores active data");
         check("回避;派生:中文".equals(loaded.comboName(0)), "JSON bar payload restores its combo name");
+
+        Object[] namedBars = new Object[Controls.ACTION_BARS];
+        for (int i = 0; i < namedBars.length; i++)
+            namedBars[i] = json("name", "  动作栏 " + i + "  ", "layout", stored, "buttons", array(i + 1L));
+        read(loaded, json("activeActionBar", 20, "actionBars", array(namedBars)));
+        int expectedActive = Controls.actionBarCount() == 21 ? 20 : 0;
+        check(loaded.activeActionBar == expectedActive && loaded.combo[0] == expectedActive + 1
+                        && "动作栏 20".equals(loaded.actionBarName[20]) && loaded.actionBarCombo[20][0] == 21,
+                "the twentieth custom bar imports its data and activates only when visible");
+        loaded.saveNow();
+        Controls namedReload = controls(values);
+        call(namedReload, "load", new Class<?>[0]);
+        for (int i = 0; i < Controls.ACTION_BARS; i++)
+            check(("动作栏 " + i).equals(namedReload.actionBarName[i]) && namedReload.actionBarCombo[i][0] == i + 1L,
+                    "all names and combinations survive a preference reload");
+        read(loaded, json("activeActionBar", 13, "actionBars", array(Arrays.copyOf(namedBars, 14))));
+        check(loaded.activeActionBar == 13 && "动作栏 13".equals(loaded.actionBarName[13]),
+                "legacy fourteen-bar imports remain usable");
+        for (int i = 14; i < Controls.ACTION_BARS; i++)
+            check(loaded.actionBarName[i] == null && loaded.actionBarLayout[i] == null && loaded.actionBarCombo[i][0] == 0,
+                    "legacy imports clear missing extra slots without leaking earlier names");
+        read(loaded, json());
+        for (String name : loaded.actionBarName) check(name == null, "old unnamed layouts clear previous bar names");
+        loaded.combo[0] = Controls.B;
         read(loaded, json("activeActionBar", 13, "actionBars", array()));
         check(loaded.activeActionBar == 0 && loaded.actionBarLayout[0] != null && loaded.combo[0] == Controls.B, "missing base and active snapshots preserve imported controls in base");
 
@@ -186,7 +252,7 @@ public final class ControlsActionBarsTest {
         check(loaded.label[a] == null, "missing labels do not bleed across bars");
         check("Combo 1".equals(loaded.comboName(0)), "missing combo names return to the default number");
         boolean rejected = false;
-        try { loaded.useActionBar(14); } catch (IllegalArgumentException expected) { rejected = true; }
+        try { loaded.useActionBar(Controls.actionBarCount()); } catch (IllegalArgumentException expected) { rejected = true; }
         check(rejected, "bar index is checked");
         call(loaded, "applyActionBarLayout", new Class<?>[] {String.class},
                 "A:0.7,0.46,1,1,0,0,0,100,0,100,0;");

@@ -70,8 +70,11 @@ public final class RiseBowStickXTest {
             equal(0, bow.stickButtons(true, state, true, 1, bad, 0), "invalid vertical input releases X");
         }
         for (long manual : new long[] {Controls.A, Controls.B, Controls.Y, Controls.L, Controls.PLUS, Controls.MINUS})
-            for (int mode : MODES)
+            for (int mode : MODES) {
+                bow.stickButtons(false, state, false, 0, 0, 0);
                 equal(0, bow.stickButtons(true, STATE | mode, true, 1, 0, manual | SHOULDERS), "manual action takes priority");
+            }
+        bow.stickButtons(false, state, false, 0, 0, 0);
         for (long manual : new long[] {Controls.X, Controls.R, Controls.ZL, Controls.ZR, Controls.X | SHOULDERS}) {
             long added = bow.stickButtons(true, state, true, 1, 0, manual);
             equal(Controls.X, added, "manual X and shoulders coexist, including ZL aiming");
@@ -113,6 +116,8 @@ public final class RiseBowStickXTest {
             check(assisted != 0, "recognized bow always selects one charge key");
             equal(0, both.runButtons(assisted == 0, sample, true, 1, 0, assisted), "any stick action suspends independent auto-run");
             equal(0, original.buttons(assisted == 0, true, true, 1, 0, assisted), "any stick action suspends legacy auto-ZR");
+            equal(0, both.stickButtons(true, sample, true, 1, 0, Controls.Y), "manual sheathe releases charge through the optional bridge");
+            equal(0, both.stickButtons(true, sample, true, 1, 0, 0), "bridge keeps charging paused after Y key-up");
             int sheathed = sample | RiseGameState.CAN_RUN;
             assisted = both.stickButtons(true, sheathed, true, 1, 0, 0);
             equal(0, assisted, "sheathed bow releases charge even if a stale charge mode remains");
@@ -130,7 +135,54 @@ public final class RiseBowStickXTest {
         equal(Controls.R, both.runButtons(true, state | RiseGameState.CAN_RUN | RiseGameState.RUN_R, true, 1, 0, 0), "run resumes when charge ends");
     }
 
+    private static void sheathing() {
+        for (int i = 0; i < MODES.length; i++) {
+            RiseBowStickX bow = new RiseBowStickX();
+            int state = STATE | MODES[i];
+            equal(BUTTONS[i], bow.stickButtons(true, state, true, 1, 0, 0), "moving begins charge before sheathing");
+            equal(Controls.Y, Controls.Y | bow.stickButtons(true, state, true, 1, 0, Controls.Y),
+                    "sheathe input is forwarded without an automatic charge key");
+            for (int frame = 0; frame < 20; frame++)
+                equal(0, bow.stickButtons(true, state, true, 1, 0, 0),
+                        "releasing Y must not resume charge before the sheathing animation completes");
+            for (int mode : MODES)
+                equal(0, bow.stickButtons(true, STATE | mode, true, 1, 0, Controls.ZL),
+                        "operation mode changes and aiming must not cancel a pending sheathe");
+            equal(0, bow.stickButtons(true, RiseGameState.HUNT_HUD, true, 1, 0, 0), "temporarily missing bow mode stays released");
+            bow.reset();
+            equal(0, bow.stickButtons(true, 0, true, 1, 0, 0), "temporarily missing HUD stays released");
+            bow.reset();
+            equal(0, bow.stickButtons(true, state, true, 1, 0, 0), "a returning bow mode cannot restart pending charge");
+            for (int blocked : new int[] {RiseGameState.MENU, RiseGameState.ITEM_POUCH, RiseGameState.LOADING}) {
+                equal(0, bow.stickButtons(true, state | blocked, true, 1, 0, 0), "blocked HUD stays released");
+                equal(0, bow.stickButtons(true, state, true, 1, 0, 0), "closing blocked HUD preserves pending sheathe");
+            }
+            equal(0, bow.stickButtons(true, RiseGameState.HUNT_HUD | RiseGameState.CAN_RUN | RiseGameState.RUN_R,
+                    true, 1, 0, 0), "confirmed sheathing clears the pending action without charging");
+            equal(BUTTONS[i], bow.stickButtons(true, state, true, 1, 0, 0), "drawing again permits charge without lifting the stick");
+            bow.stickButtons(true, state, true, 1, 0, Controls.Y);
+            equal(0, bow.stickButtons(true, state, true, 0, 0, 0), "recentering clears the pending sheathe");
+            equal(BUTTONS[i], bow.stickButtons(true, state, true, .5f, 0, 0), "a fresh stick movement can charge again");
+            bow.stickButtons(true, state, true, 1, 0, Controls.Y);
+            bow.stickButtons(true, state, false, 0, 0, 0);
+            equal(BUTTONS[i], bow.stickButtons(true, state, true, 1, 0, 0), "releasing stick ownership clears the pending sheathe");
+            bow.stickButtons(true, state, true, 1, 0, Controls.Y);
+            bow.reset();
+            equal(0, bow.stickButtons(true, state, true, 1, 0, 0), "generic HUD reset preserves the pending sheathe");
+            bow.stickButtons(false, state, true, 1, 0, 0);
+            equal(BUTTONS[i], bow.stickButtons(true, state, true, 1, 0, 0), "inactive lifecycle input clears the pending sheathe");
+            equal(0, bow.stickButtons(true, 0, true, 1, 0, Controls.Y), "Y during a transient HUD gap releases charge");
+            equal(0, bow.stickButtons(true, state, true, 1, 0, 0), "Y captured during HUD gap still pauses after recovery");
+            for (int blocked : new int[] {RiseGameState.MENU, RiseGameState.ITEM_POUCH, RiseGameState.LOADING}) {
+                bow.stickButtons(true, state, true, 0, 0, 0);
+                equal(0, bow.stickButtons(true, state | blocked, true, 1, 0, Controls.Y), "Y in blocked HUD is not a sheathe request");
+                equal(BUTTONS[i], bow.stickButtons(true, state, true, 1, 0, 0), "blocked HUD cannot create a new pause");
+            }
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        sheathing();
         input();
         isolation();
         System.out.println("Bow left-stick charge module tests passed.");

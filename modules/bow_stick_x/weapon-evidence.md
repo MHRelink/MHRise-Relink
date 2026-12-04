@@ -80,6 +80,14 @@
 
 ## 本地验证
 
+### Y 收刀过渡（2026-12-04）
+
+`PlayerInput.isCmd(Command.WpEnd = 18)` 的日版入口为 `0x046cd080`。弓类型 `13` 在 `0x046d03f4–0x046d0410` 命中 `0x2018` 特殊武器掩码，绕过通用的 R/ZR 肩键收刀分支；`0x046d39b8–0x046d39c4` 检查 `PlPad.mPadTrg(+0x14)` 的 bit6，即物理 Y 按下沿。本次只暂停 Y 收刀后的自动蓄力，不把射击或瞄准肩键识别成收刀。
+
+`TouchPad.update()` 先收集手动按键再调用 `stickButtons()`；Y 松开时立即更新，而 `isWeaponOn()` 可能仍在收刀动画中返回 true。因此只在 Y 按住时中断会过早重新输出蓄力键。Java 模块现保留等待至确认 `CAN_RUN`、摇杆回中 / 松手或输入失活。HUD 采样短暂失效时的通用 `reset()` 不清除等待；真实 `releaseAll()` 清空摇杆并更新输入，自然清除等待。此修复没有修改游戏地址、Lua 探针或核心桥。
+
+弓另有由操作选项启用的内部 L3 路径，`PlayerInput.isCommandButtonDashOnLsOnly()`（TDB `383463`，RVA `0x046d4480`）返回其有效状态；本次未改变该路径。
+
 - `tests/bow_state_test.lua`：覆盖 `0..55` 的武器值、`13` 与另一枚举的 `10`、严格布尔收拔刀状态、收刀与异常时跳过输入采样、R/X/ZR 模式、非布尔模式、未知及复合肩键、缺失对象、SDK / 方法 / 字段异常，以及运行中切换收拔刀、武器、模式、肩键、玩家和输入对象后即时更新及失效释放。
 - 生产脚本只依赖 Lua 基础库的 `pcall` 与已提供的 SDK，不依赖额外 Lua 库。
 - 静态核验脚本与原始输出：`D:/Temp/Codex/mhrise-bow-stick-x-20261204-150905/weapon-evidence.py`、`weapon-evidence.txt`。

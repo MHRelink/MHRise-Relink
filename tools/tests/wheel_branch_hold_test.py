@@ -78,7 +78,7 @@ public final class WheelBranchHoldTest {
         final boolean[] hold = new boolean[Ctl.values().length];
         final Optional optional = new Optional();
         Optional optional() { return optional; }
-        long buttons(Ctl control) { return control == Ctl.X ? Controls.X : control == Ctl.A ? Controls.A : 0; }
+        long buttons(Ctl control) { return control == Ctl.X ? Controls.X : control == Ctl.A ? Controls.A : control == Ctl.ZR ? Controls.ZR : 0; }
     }
     static final class Host { int ticks; void tick() { ticks++; } }
     @WHEEL_CONTROLS@
@@ -89,17 +89,21 @@ public final class WheelBranchHoldTest {
     final float[] @SCRATCH@ = new float[3];
     final Host host = new Host();
     boolean visible = true;
+    int width = 600, height = 400;
+    final float[] centerX = {100, 300, 500}, centerY = {200, 200, 200}, radii = {40, 40, 40};
+    Ctl primaryHit;
     WheelBranchHoldTest() {
         cfg.wheelEnabled[1] = true;
         cfg.combo[0] = Controls.ZR | Controls.A;
         cfg.wheelCombo[1][0] = 1;
     }
     boolean active(Ctl control) { return visible; }
-    float cx(Ctl control) { return control == Ctl.X ? 300 : control == Ctl.A ? 100 : 500; }
-    float cy(Ctl control) { return 200; }
-    float radius(Ctl control) { return 40; }
-    int getWidth() { return 600; }
-    int getHeight() { return 400; }
+    float cx(Ctl control) { return centerX[wheelIndex(control)]; }
+    float cy(Ctl control) { return centerY[wheelIndex(control)]; }
+    float radius(Ctl control) { return radii[wheelIndex(control)]; }
+    Ctl hit(float x, float y) { return primaryHit; }
+    int getWidth() { return width; }
+    int getHeight() { return height; }
     void scheduleWheelExpiry() {}
     void invalidate() {}
     void stickTo(Finger f) { throw new AssertionError("unexpected stick route"); }
@@ -121,6 +125,45 @@ public final class WheelBranchHoldTest {
     public static void main(String[] args) {
         long command = Controls.ZR | Controls.A;
         check(command == 0x201, "production button constants match Npad ZR+A");
+        for (int[] screen : new int[][] {{1280, 720}, {1920, 1080}, {2560, 1440}}) {
+            WheelBranchHoldTest edge = new WheelBranchHoldTest();
+            edge.width = screen[0]; edge.height = screen[1];
+            edge.centerX[2] = edge.width * .95f; edge.centerY[2] = edge.height * .21f;
+            edge.radii[2] = edge.height * .06f;
+            edge.cfg.wheelEnabled[1] = false; edge.cfg.wheelEnabled[2] = true;
+            edge.cfg.wheelCombo[2][1] = 1;
+            edge.primaryHit = Ctl.ZR;
+            float[] slot = new float[3];
+            RiseTouchWheel.slot(edge.cx(Ctl.ZR), edge.cy(Ctl.ZR), edge.radius(Ctl.ZR), 1,
+                    edge.width, edge.height, 1, slot);
+            check(RiseTouchWheel.contains(edge.cx(Ctl.ZR), edge.cy(Ctl.ZR), slot),
+                    "default clamped right branch overlaps the ZR center");
+            Finger main = edge.fingers[0]; main.id = 1;
+            main.x = edge.cx(Ctl.ZR); main.y = edge.cy(Ctl.ZR);
+            check(!edge.wheelTapDown(main), "retained branch must not steal ZR main-button DOWN");
+            main.ctl = main.wheelOwner = Ctl.ZR;
+            edge.press(main, true);
+            check(main.mask == Controls.ZR, "ZR main emits ZR immediately on DOWN");
+            main.id = -1; main.mask = 0;
+            Finger branch = edge.fingers[1]; branch.id = 2;
+            branch.x = slot[0]; branch.y = slot[1];
+            check(edge.wheelTapDown(branch) && branch.mask == command,
+                    "clamped branch center stays clickable even inside the main hit region");
+            float boundary = edge.cx(Ctl.ZR) + (slot[0] - edge.cx(Ctl.ZR)) * edge.radius(Ctl.ZR)
+                    / (edge.radius(Ctl.ZR) + slot[2]);
+            branch.x = boundary - .25f;
+            check(!edge.wheelTapDown(branch), "overlap nearer main is routed to main");
+            branch.x = boundary + .25f;
+            check(edge.wheelTapDown(branch), "overlap nearer branch is routed to branch");
+        }
+        WheelBranchHoldTest cross = new WheelBranchHoldTest();
+        cross.cfg.wheelEnabled[2] = true;
+        float[] overlap = new float[3];
+        RiseTouchWheel.slot(cross.cx(Ctl.X), cross.cy(Ctl.X), cross.radius(Ctl.X), 0,
+                cross.width, cross.height, 1, overlap);
+        cross.centerX[2] = overlap[0]; cross.centerY[2] = overlap[1]; cross.primaryHit = Ctl.ZR;
+        Finger center = cross.fingers[0]; center.id = 1; center.x = overlap[0]; center.y = overlap[1];
+        check(!cross.wheelTapDown(center), "another wheel cannot steal a primary center, including equal-distance ties");
         WheelBranchHoldTest single = new WheelBranchHoldTest();
         Finger tap = single.branchFinger(0, 0);
         check(single.wheelTapDown(tap), "single pointer hits retained X branch");

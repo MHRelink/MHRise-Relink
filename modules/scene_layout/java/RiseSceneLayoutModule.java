@@ -187,7 +187,11 @@ public final class RiseSceneLayoutModule extends RiseOptionalModules.Module {
 
     private static void validateSnapshot(JSONObject snapshot) throws JSONException {
         JSONObject buttons = object(snapshot.opt("controls"), "controls");
-        number(snapshot.opt("activeBar"), "activeBar", 0, Controls.ACTION_BARS - 1, true);
+        Object rawBars = snapshot.opt("bars");
+        if (!(rawBars instanceof JSONArray)) throw new JSONException("scene array: bars");
+        JSONArray bars = (JSONArray) rawBars;
+        if (bars.length() != 14 && bars.length() != Controls.ACTION_BARS) throw new JSONException("scene array: bars");
+        number(snapshot.opt("activeBar"), "activeBar", 0, bars.length() - 1, true);
         for (Controls.Ctl control : Controls.Ctl.values()) {
             Object raw = buttons.opt(control.name());
             if (raw == null) continue;
@@ -209,11 +213,12 @@ public final class RiseSceneLayoutModule extends RiseOptionalModules.Module {
                 number(item.opt("key"), "key", 0, 65535, true);
             }
         }
-        JSONArray bars = array(snapshot.opt("bars"), "bars", Controls.ACTION_BARS);
-        for (int i = 0; i < Controls.ACTION_BARS; i++) {
+        for (int i = 0; i < bars.length(); i++) {
             JSONObject bar = object(bars.opt(i), "bar");
             Object layout = bar.opt("layout");
             if (layout != null && (!(layout instanceof String) || ((String) layout).length() > 65536)) throw new JSONException("scene action-bar layout");
+            Object name = bar.opt("name");
+            if (bar.has("name") && (!(name instanceof String) || ((String) name).length() > 24)) throw new JSONException("scene action-bar name");
             JSONArray masks = array(bar.opt("buttons"), "buttons", Controls.COMBOS);
             for (int j = 0; j < Controls.COMBOS; j++) {
                 Object mask = masks.opt(j);
@@ -313,6 +318,7 @@ public final class RiseSceneLayoutModule extends RiseOptionalModules.Module {
         for (int i = 0; i < Controls.ACTION_BARS; i++) {
             JSONObject bar = new JSONObject();
             if (cfg.actionBarLayout[i] != null) bar.put("layout", cfg.actionBarLayout[i]);
+            if (cfg.actionBarName[i] != null) bar.put("name", cfg.actionBarName[i]);
             JSONArray combo = new JSONArray();
             for (long mask : cfg.actionBarCombo[i]) combo.put(mask);
             bars.put(bar.put("buttons", combo));
@@ -334,7 +340,10 @@ public final class RiseSceneLayoutModule extends RiseOptionalModules.Module {
         JSONObject buttons = in.getJSONObject("controls");
         for (Controls.Ctl control : Controls.Ctl.values()) {
             JSONObject item = buttons.optJSONObject(control.name());
-            if (item == null) continue;
+            if (item == null) {
+                if (control == Controls.Ctl.WIREBUG_XA) cfg.resetControl(control);
+                continue;
+            }
             int k = control.ordinal();
             cfg.place[k][0] = number(item.optDouble("x", Controls.HOME[k][0]), Controls.HOME[k][0], .02, .98);
             cfg.place[k][1] = number(item.optDouble("y", Controls.HOME[k][1]), Controls.HOME[k][1], .03, .97);
@@ -361,6 +370,7 @@ public final class RiseSceneLayoutModule extends RiseOptionalModules.Module {
         for (int i = 0; i < Controls.ACTION_BARS; i++) {
             JSONObject bar = bars == null ? null : bars.optJSONObject(i);
             cfg.actionBarLayout[i] = bar == null ? null : bar.optString("layout", null);
+            cfg.actionBarName[i] = bar == null ? null : Controls.cleanActionBarName(bar.optString("name", null));
             JSONArray masks = bar == null ? null : bar.optJSONArray("buttons");
             for (int j = 0; j < Controls.COMBOS; j++) cfg.actionBarCombo[i][j] = masks == null ? 0 : masks.optLong(j, 0) & 0xFFFFFFL;
         }
@@ -370,5 +380,6 @@ public final class RiseSceneLayoutModule extends RiseOptionalModules.Module {
             JSONArray map = wheel == null ? null : wheel.optJSONArray("map");
             for (int j = 0; j < Controls.WHEEL_BUTTONS; j++) cfg.wheelCombo[i][j] = clamp(map == null ? j + 1 : map.optInt(j, 0), 0, Controls.COMBOS);
         }
+        if (cfg.activeActionBar >= Controls.actionBarCount()) cfg.restoreActionBar();
     }
 }

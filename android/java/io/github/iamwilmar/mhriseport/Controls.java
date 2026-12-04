@@ -42,9 +42,10 @@ final class Controls {
         LSTICK, RSTICK, DPAD, A, B, X, Y, L, R, ZL, ZR, MINUS, PLUS, L3, R3, MENU, MOD, AUTO_ZR,
         DPAD_TOGGLE, HUD_MAP, HUD_ITEMS, COMBO1, COMBO2, COMBO3, COMBO4,
         COMBO5, COMBO6, COMBO7, COMBO8, HUD_WIREBUG, HUD_SCROLL, HUD_RADIAL, HUD_SHORTCUT,
-        WIREBUG_A, WIREBUG_X, WIREBUG_B, PALAMUTE, AUTO_RUN_R, HUD_AMMO;
+        WIREBUG_A, WIREBUG_X, WIREBUG_B, PALAMUTE, AUTO_RUN_R, HUD_AMMO, WIREBUG_XA;
 
         boolean combo() { return ordinal() >= COMBO1.ordinal() && ordinal() <= COMBO8.ordinal(); }
+        boolean wirebug() { return this == WIREBUG_A || this == WIREBUG_X || this == WIREBUG_B || this == WIREBUG_XA; }
         int comboIndex() { return ordinal() - COMBO1.ordinal(); }
         boolean hud() { return this == HUD_MAP || this == HUD_ITEMS || this == HUD_WIREBUG || this == HUD_SCROLL
                 || this == HUD_RADIAL || this == HUD_SHORTCUT || this == HUD_AMMO; }
@@ -93,12 +94,14 @@ final class Controls {
         {0.36f, 0.50f, 0.8f}, // PALAMUTE
         {0.045f, 0.50f, 0.8f}, // AUTO_RUN_R
         {RiseHudEditor.homeX(Ctl.HUD_AMMO), RiseHudEditor.homeY(Ctl.HUD_AMMO), 1}, // HUD_AMMO (optional)
+        {0.76f, 0.60f, 1}, // WIREBUG_XA (optional)
     };
 
     // Combos are also the layout editor's added buttons (Add, or Copy as a new button): every button on the screen
     // that isn't one of the console's is a combo, so a controller button can always fire it too.
     static final int COMBOS = 8;
-    static final int ACTION_BARS = 14, WHEELS = 3, WHEEL_BUTTONS = 4;
+    // Keep all stored slots when the optional action-bar module is removed.
+    static final int ACTION_BARS = 21, WHEELS = 3, WHEEL_BUTTONS = 4;
 
     // A button's look in the layout editor: its shape (0 its own) and an icon instead of its letters (0 none)
     static final String[] SHAPES = {"Its own", "Circle", "Rounded square", "Square"};
@@ -143,6 +146,7 @@ final class Controls {
     // Los combos
     final long[] combo = new long[COMBOS];     // los botones que pulsa (0: ninguno, y no sale en pantalla)
     int activeActionBar;
+    final String[] actionBarName = new String[ACTION_BARS];
     final String[] actionBarLayout = new String[ACTION_BARS];
     final long[][] actionBarCombo = new long[ACTION_BARS][COMBOS];
     final boolean[] wheelEnabled = new boolean[WHEELS];
@@ -162,6 +166,26 @@ final class Controls {
     private final RiseOptionalModules optional;
 
     RiseOptionalModules optional() { return optional == null ? RiseOptionalModules.EMPTY : optional; }
+
+    static int actionBarCount() {
+        return clampInt(RiseOptionalModules.ACTION_BARS.actionBarCount(), 14, ACTION_BARS);
+    }
+
+    static String cleanActionBarName(String value) {
+        if (value == null) return null;
+        value = value.trim();
+        StringBuilder out = new StringBuilder();
+        for (int offset = 0; offset < value.length();) {
+            int point = value.codePointAt(offset);
+            offset += Character.charCount(point);
+            if (Character.isISOControl(point) || point == 0x2028 || point == 0x2029
+                    || (point >= 0xd800 && point <= 0xdfff)) continue;
+            if (out.length() + Character.charCount(point) > 24) break;
+            out.appendCodePoint(point);
+        }
+        String name = out.toString().trim();
+        return name.isEmpty() ? null : name;
+    }
 
     Controls(Context context) {
         prefs = context.getSharedPreferences("controles", Context.MODE_PRIVATE);
@@ -187,7 +211,7 @@ final class Controls {
         }
     }
 
-    private void resetControl(Ctl c) {
+    void resetControl(Ctl c) {
         int k = c.ordinal();
         place[k] = HOME[k].clone();
         shown[k] = shownByDefault(c);
@@ -235,6 +259,7 @@ final class Controls {
             case WIREBUG_A: return "Wirebug A / 翔虫 A";
             case WIREBUG_X: return "Wirebug X / 翔虫 X";
             case WIREBUG_B: return "Wirebug B / 翔虫 B";
+            case WIREBUG_XA: return "Wirebug X+A / 翔虫 X+A";
             case MINUS: return "−";
             case PLUS: return "+";
             default:
@@ -330,6 +355,7 @@ final class Controls {
         activeActionBar = clampInt(prefs.getInt("action_bar_active", 0), 0, ACTION_BARS - 1);
         boolean found = false;
         for (int i = 0; i < ACTION_BARS; i++) {
+            actionBarName[i] = cleanActionBarName(prefs.getString("action_bar_name_" + i, null));
             actionBarLayout[i] = prefs.getString("action_bar_layout_" + i, null);
             found |= actionBarLayout[i] != null;
             for (int k = 0; k < COMBOS; k++)
@@ -345,11 +371,7 @@ final class Controls {
             actionBarLayout[0] = actionBarSnapshot();
             System.arraycopy(combo, 0, actionBarCombo[0], 0, COMBOS);
         }
-        if (actionBarLayout[activeActionBar] == null) activeActionBar = 0;
-        if (actionBarLayout[activeActionBar] != null) {
-            applyActionBarLayout(actionBarLayout[activeActionBar]);
-            System.arraycopy(actionBarCombo[activeActionBar], 0, combo, 0, COMBOS);
-        }
+        restoreActionBar();
         captureActionBar();
     }
 
@@ -379,7 +401,7 @@ final class Controls {
         resetWheels();
         Arrays.fill(label, null);
         boolean[] wirebugs = new boolean[3];
-        boolean palamute = false, autoRunR = false, ammo = false;
+        boolean palamute = false, autoRunR = false, ammo = false, wirebugXa = false;
         for (String item : snapshot.split(";")) {
             String[] kv = item.split(":", 2);
             if (kv.length != 2) continue;
@@ -418,6 +440,7 @@ final class Controls {
                     if (c == Ctl.PALAMUTE) palamute = true;
                     if (c == Ctl.AUTO_RUN_R) autoRunR = true;
                     if (c == Ctl.HUD_AMMO) ammo = true;
+                    if (c == Ctl.WIREBUG_XA) wirebugXa = true;
                 }
             } catch (RuntimeException ignored) {
                 // A damaged stored profile leaves that part of the current layout unchanged.
@@ -429,6 +452,7 @@ final class Controls {
         if (!palamute) resetControl(Ctl.PALAMUTE);
         if (!autoRunR) resetControl(Ctl.AUTO_RUN_R);
         if (!ammo) resetControl(Ctl.HUD_AMMO);
+        if (!wirebugXa) resetControl(Ctl.WIREBUG_XA);
         clampHudPositions();
     }
 
@@ -444,8 +468,17 @@ final class Controls {
         System.arraycopy(combo, 0, actionBarCombo[activeActionBar], 0, COMBOS);
     }
 
+    void restoreActionBar() {
+        if (activeActionBar < 0 || activeActionBar >= actionBarCount()
+                || actionBarLayout[activeActionBar] == null) activeActionBar = 0;
+        if (actionBarLayout[activeActionBar] != null) {
+            applyActionBarLayout(actionBarLayout[activeActionBar]);
+            System.arraycopy(actionBarCombo[activeActionBar], 0, combo, 0, COMBOS);
+        }
+    }
+
     void useActionBar(int slot) {
-        if (slot < 0 || slot >= ACTION_BARS) throw new IllegalArgumentException("action bar slot");
+        if (slot < 0 || slot >= actionBarCount()) throw new IllegalArgumentException("action bar slot");
         if (slot == activeActionBar) return;
         captureActionBar();
         if (actionBarLayout[slot] == null) {
@@ -503,6 +536,8 @@ final class Controls {
         captureActionBar();
         e.putInt("action_bar_active", activeActionBar);
         for (int i = 0; i < ACTION_BARS; i++) {
+            if (actionBarName[i] == null) e.remove("action_bar_name_" + i);
+            else e.putString("action_bar_name_" + i, actionBarName[i]);
             if (actionBarLayout[i] == null) e.remove("action_bar_layout_" + i);
             else e.putString("action_bar_layout_" + i, actionBarLayout[i]);
             for (int k = 0; k < COMBOS; k++)
@@ -573,6 +608,7 @@ final class Controls {
             org.json.JSONArray buttons = new org.json.JSONArray();
             for (int k = 0; k < COMBOS; k++) buttons.put(actionBarCombo[i][k]);
             org.json.JSONObject bar = new org.json.JSONObject();
+            if (actionBarName[i] != null) bar.put("name", actionBarName[i]);
             if (actionBarLayout[i] != null) bar.put("layout", actionBarLayout[i]);
             bar.put("buttons", buttons);
             bars.put(bar);
@@ -647,6 +683,7 @@ final class Controls {
 
     private void readActionBars(org.json.JSONObject o) throws org.json.JSONException {
         resetWheels();
+        Arrays.fill(actionBarName, null);
         Arrays.fill(actionBarLayout, null);
         for (long[] values : actionBarCombo) Arrays.fill(values, 0);
         activeActionBar = clampInt(o.optInt("activeActionBar", 0), 0, ACTION_BARS - 1);
@@ -659,6 +696,7 @@ final class Controls {
         for (int i = 0; i < Math.min(ACTION_BARS, bars.length()); i++) {
             org.json.JSONObject bar = bars.optJSONObject(i);
             if (bar == null) continue;
+            actionBarName[i] = cleanActionBarName(bar.optString("name", null));
             String layout = bar.optString("layout", null);
             actionBarLayout[i] = "null".equals(layout) ? null : layout;
             org.json.JSONArray buttons = bar.optJSONArray("buttons");
@@ -669,11 +707,7 @@ final class Controls {
             actionBarLayout[0] = actionBarSnapshot();
             System.arraycopy(combo, 0, actionBarCombo[0], 0, COMBOS);
         }
-        if (actionBarLayout[activeActionBar] == null) activeActionBar = 0;
-        if (actionBarLayout[activeActionBar] != null) {
-            applyActionBarLayout(actionBarLayout[activeActionBar]);
-            System.arraycopy(actionBarCombo[activeActionBar], 0, combo, 0, COMBOS);
-        }
+        restoreActionBar();
         captureActionBar();
     }
 
@@ -684,6 +718,7 @@ final class Controls {
 
     // The console buttons a touch button presses (0: a stick, the d-pad, the menu, or an empty combo)
     long buttons(Ctl c) {
+        if (c.wirebug() && !optional().wirebugControlsEnabled()) return 0;
         switch (c) {
             case A: return A;
             case B: return B;
@@ -696,6 +731,7 @@ final class Controls {
             case WIREBUG_A: return ZL | A;
             case WIREBUG_X: return ZL | X;
             case WIREBUG_B: return ZL | B;
+            case WIREBUG_XA: return ZL | X | A;
             case MINUS: return MINUS;
             case PLUS: return PLUS;
             case L3: return LSTICK;

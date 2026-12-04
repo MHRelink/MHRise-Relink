@@ -729,6 +729,10 @@ final class SettingsMenu implements RiseOptionalModules.Menu {
         });
     }
 
+    @Override public void prompt(String title, String guide, String initial, int max, java.util.function.Consumer<String> done) {
+        ask(title, guide, initial, max, done);
+    }
+
     private void buildMultiplayer() {
         note(tr("Local Play over the internet: hubs you create in the game's Local Play are listed on the hub servers below, "
                 + "and searching for hubs shows the ones there. Only MH Rise players are listed (not MHGU's). No port "
@@ -1348,13 +1352,16 @@ final class SettingsMenu implements RiseOptionalModules.Menu {
 
     private void buildCombos() {
         header(tr("Action bars", "自定义栏"));
-        note(tr("Fourteen independent action bars are saved inside each touch layout. Each bar keeps its own button layout, combos and wheel assignments.",
-                "每套触控布局内有 14 个独立自定义栏；每栏分别保存按键位置、组合键和轮盘映射。"));
-        String[] bars = new String[Controls.ACTION_BARS];
-        bars[0] = tr("Base bar", "基础栏");
-        for (int i = 1; i < bars.length; i++) bars[i] = tr("Custom bar " + i, "自定义栏 " + i);
+        String[] bars = new String[Controls.actionBarCount()];
+        note(tr("Each touch layout has one base bar and " + (bars.length - 1) + " custom bars. Each bar keeps its own button layout, combos and wheel assignments.",
+                "每套触控布局内有 1 个基础栏和 " + (bars.length - 1) + " 个自定义栏；每栏分别保存按键位置、组合键和轮盘映射。"));
+        for (int i = 0; i < bars.length; i++) {
+            String fallback = i == 0 ? tr("Base bar", "基础栏") : tr("Custom bar " + i, "自定义栏 " + i);
+            bars[i] = RiseOptionalModules.ACTION_BARS.actionBarLabel(cfg, i, fallback);
+        }
         choice(tr("Active bar", "当前栏"), tr("Choose which action bar to edit and use.", "选择当前编辑和使用的动作栏。"), bars,
                 () -> cfg.activeActionBar, v -> { cfg.useActionBar(v); build(); });
+        RiseOptionalModules.ACTION_BARS.actionBarSettings(this);
 
         header(tr("Combos", "组合键"));
         if (cfg.optional().standaloneCombosVisible()) note(tr("A combo presses several buttons at once: with its button on the screen, or with one (or two) of the controller's. "

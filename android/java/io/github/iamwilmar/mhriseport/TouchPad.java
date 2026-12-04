@@ -249,7 +249,7 @@ final class TouchPad extends View {
     private void pollGameState() {
         int next = host.gameTouchState();
         boolean controlsWereVisible = cfg.optional().controlsVisible();
-        if (((next ^ gameState) & (RiseGameState.VILLAGE | RiseGameState.CAN_RUN)) != 0) invalidate();
+        if (((next ^ gameState) & (RiseGameState.VILLAGE | RiseGameState.CAN_RUN | RiseGameState.WIREBUG_MODIFIERS)) != 0) invalidate();
         if (((next ^ gameState) & (RiseGameState.MENU | RiseGameState.HUNT_HUD | RiseGameState.ITEM_POUCH | RiseGameState.VILLAGE)) != 0) {
             cfg.optional().reset();
             removeCallbacks(wheelExpiry);
@@ -410,11 +410,15 @@ final class TouchPad extends View {
         return -1;
     }
     private boolean wheelTapDown(Finger f) {
+        Ctl main = hit(f.x, f.y);
         for (int wheel = 0; wheel < WHEEL_CONTROLS.length; wheel++) {
             Ctl owner = WHEEL_CONTROLS[wheel];
             if (!wheelOpen(wheel)) continue;
             int branch = wheelBranchAt(wheel, f.x, f.y);
             if (branch >= 0) {
+                // Edge-clamped branches can overlap a main button; keep both centers clickable.
+                if (isWheel(main) && Math.hypot(f.x - cx(main), f.y - cy(main)) / radius(main)
+                        <= Math.hypot(f.x - wheelSlot[0], f.y - wheelSlot[1]) / wheelSlot[2]) return false;
                 f.wheelTapOwner = owner;
                 f.wheelTapBranch = branch;
                 // 141 holds the branch from DOWN to UP; a release-time pulse misses held actions.
@@ -441,6 +445,7 @@ final class TouchPad extends View {
         if (!editing && !cfg.optional().controlsVisible() && c != Ctl.MOD && c != Ctl.B && c != Ctl.X && c != Ctl.Y)
             return false;
         if (c == Ctl.PALAMUTE && !cfg.optional().rideVisible(gameState, editing)) return false;
+        if (c.wirebug() && !cfg.optional().wirebugControlsEnabled()) return false;
         if (c == Ctl.AUTO_ZR && cfg.optional().autoRunState() >= 0) return false;
         if (c == Ctl.AUTO_RUN_R && cfg.optional().autoRunState() < 0) return false;
         if (c == Ctl.MOD && !modsAvailable) return false;
@@ -950,9 +955,9 @@ final class TouchPad extends View {
     }
     private boolean buttonHeld(long buttons) {
         for (Finger f : fingers)
-            if (f.id >= 0 && f.ctl != null && (f.mask & buttons) != 0) return true;
+            if (f.id >= 0 && f.ctl != null && (cfg.optional().controlButtons(f.ctl, gameState, f.mask) & buttons) != 0) return true;
         for (Ctl c : CONTROLS)
-            if (latched[c.ordinal()] && cfg.hold[c.ordinal()] && (cfg.buttons(c) & buttons) != 0) return true;
+            if (latched[c.ordinal()] && cfg.hold[c.ordinal()] && (cfg.optional().controlButtons(c, gameState, cfg.buttons(c)) & buttons) != 0) return true;
         return false;
     }
     private static long dirMask(int dirs) {
@@ -980,7 +985,7 @@ final class TouchPad extends View {
             for (Ctl c : CONTROLS)
                 if (latched[c.ordinal()] && cfg.hold[c.ordinal()] && active(c)) {
                     if (c == Ctl.A) interaction |= Controls.A;
-                    else buttons |= cfg.buttons(c);
+                    else buttons |= cfg.optional().controlButtons(c, gameState, cfg.buttons(c));
                 }
         int on = 0;
         for (Finger f : fingers) {
@@ -990,7 +995,7 @@ final class TouchPad extends View {
                 interaction |= f.mask & Controls.A;
                 buttons |= f.mask & ~Controls.A;
                 if (f.wheelBranch >= 0 && !f.wheelTapSelected) buttons |= wheelButton(wheelIndex(Ctl.A), f.wheelBranch);
-            } else buttons |= f.mask;
+            } else buttons |= cfg.optional().controlButtons(f.ctl, gameState, f.mask);
             long gesture = f.gesture.buttons(now);
             interaction |= gesture & Controls.A;
             buttons |= gesture & ~Controls.A;
@@ -1390,12 +1395,13 @@ final class TouchPad extends View {
         android.graphics.Bitmap picture = cfg.image[k] ? bitmap(ctl) : null;
         boolean defaultRideIcon = picture == null && ctl == Ctl.PALAMUTE;
         if (defaultRideIcon) picture = cfg.optional().controlIcon(ctl);
-        if (ctl == Ctl.WIREBUG_A || ctl == Ctl.WIREBUG_X || ctl == Ctl.WIREBUG_B) {
+        if (ctl == Ctl.WIREBUG_A || ctl == Ctl.WIREBUG_X || ctl == Ctl.WIREBUG_B || ctl == Ctl.WIREBUG_XA) {
             if (picture == null) picture = wirebugAction;
+            String text = Controls.names(cfg.optional().controlButtons(ctl, gameState, cfg.buttons(ctl)));
             glyphs.custom(c, x, y, r, cfg.shape[k] == 0 ? 1 : cfg.shape[k], 0,
-                    Controls.names(cfg.buttons(ctl)), false, down, a, Controls.COLOR_FILLS[cfg.color[k]], picture,
+                    text, false, down, a, Controls.COLOR_FILLS[cfg.color[k]], picture,
                     cfg.outline[k] / 100f, picture != null);
-            if (picture != null) glyphs.keyLabel(c, Controls.names(cfg.buttons(ctl)), x, y + r * 0.55f, r, a);
+            if (picture != null) glyphs.keyLabel(c, text, x, y + r * 0.55f, r, a);
             return;
         }
         if (ctl == Ctl.MOD || ctl == Ctl.AUTO_ZR || ctl == Ctl.DPAD_TOGGLE || ctl == Ctl.PALAMUTE || ctl == Ctl.AUTO_RUN_R) {

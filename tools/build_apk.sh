@@ -125,8 +125,6 @@ python3 "$ROOT/tools/apk_notices.py" "$STAGE/assets/licenses" "${NOTICE_ARGS[@]}
 if [ "$LUA_LAB" = 1 ]; then echo 1 > "$STAGE/assets/lua_build"; fi
 # The Citrus curves for Steam saves (SaveData.java)
 cp "$ROOT/android/assets/citrus_curves.bin" "$STAGE/assets/"
-# Shared icon for the two independent wirebug action buttons.
-cp "$ROOT/android/assets/wirebug_action.png" "$STAGE/assets/"
 for assets in "$ROOT"/modules/*/assets; do
   [ ! -d "$assets" ] || cp -R "$assets/." "$STAGE/assets/"
 done

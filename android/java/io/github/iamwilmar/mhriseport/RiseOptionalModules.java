@@ -26,9 +26,13 @@ final class RiseOptionalModules {
         Context context();
         void changed();
         void pickImage(Consumer<Bitmap> callback);
+        default void prompt(String title, String guide, String initial, int max, Consumer<String> done) {}
     }
 
     static abstract class Module {
+        int actionBarCount() { return 14; }
+        String actionBarLabel(Controls controls, int slot, String fallback) { return fallback; }
+        void actionBarSettings(Menu ui) {}
         void load(SharedPreferences prefs) {}
         void attach(Context context) {}
         void settings(Menu ui, int page) {}
@@ -55,6 +59,8 @@ final class RiseOptionalModules {
         Bitmap controlIcon(Controls.Ctl control) { return null; }
         boolean rideVisible(int state, boolean editing) { return false; }
         long rideButtons(boolean held, int state) { return 0; }
+        long controlButtons(Controls.Ctl control, int state, long buttons) { return buttons; }
+        boolean wirebugControlsEnabled() { return false; }
         long interactionButtons(long buttons, int state, long now) { return buttons; }
         Bitmap branchIcon(Controls.Ctl owner, int branch) { return null; }
         long[] padCombos() { return new long[0]; }
@@ -74,11 +80,24 @@ final class RiseOptionalModules {
             "RiseGyroMotionModule", "RiseGameRumbleModule", "RiseSceneLayoutModule", "RiseLoadingControlsModule",
             "RiseWheelIconsModule", "RiseControllerBindingsModule", "RisePerformanceHudModule",
             "RiseBindlessArraysModule", "RiseMesaCacheModule", "RiseBakedDriverModule", "RiseWheelGlowModule",
-            "RiseControlsExportModule", "RiseHudProbeModule", "RisePalamuteRide", "RiseBowStickX", "RiseComboBranchesOnly"};
+            "RiseControlsExportModule", "RiseHudProbeModule", "RisePalamuteRide", "RiseBowStickX", "RiseComboBranchesOnly",
+            "RiseWirebugMode"};
+    static final Module ACTION_BARS = loadActionBars();
     static final RiseOptionalModules EMPTY = new RiseOptionalModules();
     private final ArrayList<Module> modules = new ArrayList<>();
 
     private RiseOptionalModules() {}
+    private static Module loadActionBars() {
+        try {
+            return (Module) Class.forName("io.github.iamwilmar.mhriseport.RiseActionBars")
+                    .getDeclaredConstructor().newInstance();
+        } catch (ClassNotFoundException removed) {
+            // Removing the module restores the original visible bar count.
+        } catch (ReflectiveOperationException | LinkageError | RuntimeException error) {
+            System.err.println("[optional action bars] " + error);
+        }
+        return new Module() {};
+    }
     static void prepareLaunch(Context context) {
         for (String name : CLASSES) {
             try {
@@ -176,6 +195,11 @@ final class RiseOptionalModules {
         for (Module m : modules) buttons = m.interactionButtons(buttons, state, now);
         return buttons;
     }
+    long controlButtons(Controls.Ctl control, int state, long buttons) {
+        for (Module m : modules) buttons = m.controlButtons(control, state, buttons);
+        return buttons;
+    }
+    boolean wirebugControlsEnabled() { for (Module m : modules) if (m.wirebugControlsEnabled()) return true; return false; }
     Bitmap branchIcon(Controls.Ctl owner, int branch) {
         for (Module m : modules) { Bitmap b = m.branchIcon(owner, branch); if (b != null) return b; }
         return null;

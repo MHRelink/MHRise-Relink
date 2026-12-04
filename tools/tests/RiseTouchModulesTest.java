@@ -184,8 +184,10 @@ public final class RiseTouchModulesTest {
         check(!RiseThermalBoost.allowed(2, 2), "GPU boost stops at moderate thermal status");
         equal(Controls.Ctl.values().length, Controls.HOME.length, "layout covers every control");
         if (Controls.Ctl.AUTO_ZR.combo()) throw new AssertionError("dedicated controls are not combos");
-        for (Controls.Ctl c : new Controls.Ctl[]{Controls.Ctl.WIREBUG_A, Controls.Ctl.WIREBUG_X, Controls.Ctl.WIREBUG_B})
+        for (Controls.Ctl c : new Controls.Ctl[]{Controls.Ctl.WIREBUG_A, Controls.Ctl.WIREBUG_X, Controls.Ctl.WIREBUG_B, Controls.Ctl.WIREBUG_XA})
             check(!c.combo() && Controls.isButton(c), "wirebug action is an independent layout button");
+        check(Controls.Ctl.WIREBUG_XA.ordinal() == Controls.Ctl.HUD_AMMO.ordinal() + 1,
+                "fourth wirebug button appends a slot without shifting existing controls");
         for (Controls.Ctl c : new Controls.Ctl[]{Controls.Ctl.DPAD_TOGGLE, Controls.Ctl.HUD_MAP, Controls.Ctl.HUD_ITEMS}) {
             check(!c.combo() && !Controls.isButton(c), "UI action cannot become a held controller button");
         }

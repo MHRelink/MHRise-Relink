@@ -47,6 +47,10 @@ try {
         & "$Jdk/bin/java.exe" -cp "$Out/java;$jar;$archiveJar" "io.github.iamwilmar.mhriseport.$test"
         Check $test
     }
+    if (Test-Path -LiteralPath "$root/modules/wirebug_mode/tests/touch_routing_test.py") {
+        & python "$root/modules/wirebug_mode/tests/touch_routing_test.py" "$Out/java" "$jar;$archiveJar" "$Out/wirebug-routing"
+        Check 'Wirebug mode touch routing tests'
+    }
     & python "$PSScriptRoot/apk131_android_routing_test.py"
     Check 'Android routing tests'
     & python "$PSScriptRoot/wheel_branch_hold_test.py" "$Out/wheel-branch-hold"
@@ -105,6 +109,10 @@ try {
     if (Test-Path -LiteralPath "$root/modules/bow_stick_x/tests/bow_state_test.lua") {
         & "$Out/lua.exe" "$root/modules/bow_stick_x/tests/bow_state_test.lua" "$root/modules/bow_stick_x/bow_state.lua.h"
         Check 'Bow weapon recognition tests'
+    }
+    if (Test-Path -LiteralPath "$root/modules/wirebug_mode/tests/wirebug_mode_test.lua") {
+        & "$Out/lua.exe" "$root/modules/wirebug_mode/tests/wirebug_mode_test.lua" "$root/runtime/src/loader/rise_wirebug_mode.lua.h"
+        Check 'Wirebug operation mode tests'
     }
     if (Test-Path -LiteralPath "$root/modules/ammo_hud_layout/tests/ammo_layout_test.lua") {
         & "$Out/lua.exe" "$root/modules/ammo_hud_layout/tests/ammo_layout_test.lua" "$root/modules/ammo_hud_layout/ammo_layout.lua.h" "$root/runtime/src/loader/rise_hud_transform.lua.h"

@@ -243,7 +243,7 @@ class Android131RoutingTest(unittest.TestCase):
         self.assertIn("if (f.wheelTapOwner != null) continue;", method(touch, "case MotionEvent.ACTION_MOVE:"))
         self.assertIn("f.wheelTapOwner == WHEEL_CONTROLS[i]", method(touch, "private boolean wheelOpen("))
         update = method(touch, "private void update(boolean moving)")
-        self.assertIn("else buttons |= f.mask", update)
+        self.assertIn("else buttons |= cfg.optional().controlButtons(f.ctl, gameState, f.mask)", update)
         self.assertNotIn("f.ctl == null || editing", update)
         release = method(touch, "void releaseAll(")
         self.assertIn("f.wheelTapOwner = null", release)
@@ -281,6 +281,9 @@ class Android131RoutingTest(unittest.TestCase):
         self.assertIn("WIREBUG_A, WIREBUG_X, WIREBUG_B", controls)
         self.assertIn("case WIREBUG_B: return ZL | B;", controls)
         self.assertIn("ctl == Ctl.WIREBUG_B", touch)
+        self.assertIn("ctl == Ctl.WIREBUG_XA", touch)
+        self.assertIn("picture = wirebugAction", touch)
+        self.assertIn("if (c.wirebug() && !cfg.optional().wirebugControlsEnabled()) return false;", touch)
 
     def test_hide_releases_all_touch_state_and_retains_gear(self):
         touch = (JAVA / "TouchPad.java").read_text(encoding="utf-8")

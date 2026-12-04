@@ -27,6 +27,11 @@ public final class RiseOptionalModulesAbsentTest {
         RiseOptionalModules modules = new RiseOptionalModules(null, null);
         require(modules.size() == 0, "All absent modules must be ignored");
         require(RiseOptionalModules.EMPTY.size() == 0, "EMPTY must stay empty");
+        require(Controls.ACTION_BARS == 21 && Controls.actionBarCount() == 14,
+                "Absent action-bar module must retain storage and the original visible count");
+        require("Base".equals(RiseOptionalModules.ACTION_BARS.actionBarLabel(null, 0, "Base")),
+                "Absent action-bar module must use the default bar labels");
+        RiseOptionalModules.ACTION_BARS.actionBarSettings(null);
         require(RiseHudEditor.PART_COUNT == 6, "Absent ammo module must retain the six original HUD slots");
         require(!RiseHudEditor.available(Controls.Ctl.HUD_AMMO), "Absent ammo module must hide its editor handle");
         require(!Controls.isButton(Controls.Ctl.HUD_AMMO), "Reserved ammo slot must never emit input");
@@ -57,6 +62,12 @@ public final class RiseOptionalModulesAbsentTest {
         require(!modules.rideVisible(rideState, true), "Absent ride module must remain hidden in the editor");
         require(modules.rideButtons(true, rideState) == 0, "Absent ride module must add no ride A");
         require(modules.rideButtons(false, rideState) == 0, "Absent ride module must leave ride A released");
+        require(modules.controlButtons(Controls.Ctl.WIREBUG_A, rideState, Controls.ZL | Controls.A) == (Controls.ZL | Controls.A),
+                "Absent wirebug module must preserve the original touch binding");
+        require(modules.controlButtons(null, rideState, Controls.ZL | Controls.X) == (Controls.ZL | Controls.X),
+                "Absent modules must preserve wheel branches and other raw masks");
+        require(!modules.wirebugControlsEnabled() && !RiseOptionalModules.EMPTY.wirebugControlsEnabled(),
+                "Absent wirebug module must hide all four optional controls");
         long interaction = Controls.A | Controls.B;
         require(modules.interactionButtons(interaction, rideState, 10000) == interaction,
                 "Absent ride module must preserve original interaction buttons");

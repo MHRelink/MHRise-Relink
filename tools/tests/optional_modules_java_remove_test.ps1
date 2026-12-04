@@ -38,6 +38,7 @@ $scenarios += [pscustomobject]@{ name = 'without-all'; excluded = @($directories
 $results = @()
 try {
     foreach ($scenario in $scenarios) {
+        $sceneFallback = $scenario.name -eq 'without-action_bars' -and $moduleSources.ContainsKey('scene_layout')
         $caseOut = Join-Path $run $scenario.name
         $classes = Join-Path $caseOut 'classes'
         New-Item -ItemType Directory -Force -Path $classes | Out-Null
@@ -46,6 +47,12 @@ try {
             if ($directory.Name -notin $scenario.excluded) { $sources += $moduleSources[$directory.Name] }
         }
         $sources += Join-Path $PSScriptRoot 'RiseHudEditorTest.java'
+        if ($scenario.name -in @('without-action_bars', 'without-all')) {
+            $sources += Join-Path $PSScriptRoot 'ControlsActionBarsTest.java'
+        }
+        if ($sceneFallback) {
+            $sources += Join-Path $root 'modules/scene_layout/tests/RiseSceneLayoutSnapshotTest.java'
+        }
         if ($scenario.name -eq 'without-all') { $sources += Join-Path $PSScriptRoot 'RiseOptionalModulesAbsentTest.java' }
         $argFile = Join-Path $caseOut 'javac.args'
         $classpath = $AndroidJar + ';' + $ArchiveJar
@@ -65,6 +72,14 @@ try {
             & $java -cp ($classes + ';' + $classpath) 'io.github.iamwilmar.mhriseport.RiseOptionalModulesAbsentTest' *> (Join-Path $caseOut 'bridge.log')
             $record.bridgeExit = $LASTEXITCODE
         }
+        if ($exitCode -eq 0 -and $scenario.name -in @('without-action_bars', 'without-all')) {
+            & $java -cp ($classes + ';' + $classpath) 'io.github.iamwilmar.mhriseport.ControlsActionBarsTest' '--without-action-bars' *> (Join-Path $caseOut 'action-bars.log')
+            $record.actionBarsExit = $LASTEXITCODE
+        }
+        if ($exitCode -eq 0 -and $sceneFallback) {
+            & $java -cp ($classes + ';' + $classpath) 'io.github.iamwilmar.mhriseport.RiseSceneLayoutSnapshotTest' *> (Join-Path $caseOut 'scene-layout.log')
+            $record.sceneLayoutExit = $LASTEXITCODE
+        }
         $results += [pscustomobject]$record
         Write-Output ($scenario.name + ': compile=' + $exitCode + ', sources=' + $sources.Count)
         [ordered]@{ run = $run; modules = @($directories.Name); scenarios = @($results) } |
@@ -74,6 +89,6 @@ try {
     $env:TEMP = $oldTemp
     $env:TMP = $oldTmp
 }
-$failed = @($results | Where-Object { $_.compileExit -ne 0 -or ($_.PSObject.Properties.Name -contains 'bridgeExit' -and $_.bridgeExit -ne 0) -or ($_.PSObject.Properties.Name -contains 'hudExit' -and $_.hudExit -ne 0) })
+$failed = @($results | Where-Object { $_.compileExit -ne 0 -or ($_.PSObject.Properties.Name -contains 'bridgeExit' -and $_.bridgeExit -ne 0) -or ($_.PSObject.Properties.Name -contains 'hudExit' -and $_.hudExit -ne 0) -or ($_.PSObject.Properties.Name -contains 'actionBarsExit' -and $_.actionBarsExit -ne 0) -or ($_.PSObject.Properties.Name -contains 'sceneLayoutExit' -and $_.sceneLayoutExit -ne 0) })
 if ($failed.Count -gt 0) { throw ('Optional module removal checks failed: ' + (($failed | ForEach-Object { $_.name }) -join ', ')) }
 Write-Output ('All ' + $results.Count + ' Java removal scenarios passed. Evidence: ' + (Join-Path $Out 'results.json'))

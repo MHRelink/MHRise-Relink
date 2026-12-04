@@ -39,6 +39,11 @@ constexpr char bow_state_script[] =
 #include "bow_stick_x/bow_state.lua.h"
 ;
 #endif
+#if __has_include("wirebug_mode/wirebug_mode.h")
+constexpr char wirebug_mode_script[] =
+#include "rise_wirebug_mode.lua.h"
+;
+#endif
 struct Runtime {
     rise::ReadFrame frame;
     std::unique_ptr<lua_State, decltype(&lua_close)> vm{luaL_newstate(), lua_close};
@@ -46,6 +51,7 @@ struct Runtime {
     int radial_geometry = LUA_NOREF;
     int run_mode = LUA_NOREF;
     int bow_state = LUA_NOREF;
+    int wirebug_mode = LUA_NOREF;
     std::string last_error;
     Runtime(const Module &main, rise::Tdb &db, uintptr_t context, uintptr_t manager, uintptr_t base)
         : frame{main, db, context, manager, base} {
@@ -62,6 +68,9 @@ struct Runtime {
 #endif
 #if __has_include("bow_stick_x/bow_state.lua.h")
         bow_state = load(bow_state_script);
+#endif
+#if __has_include("wirebug_mode/wirebug_mode.h")
+        wirebug_mode = load(wirebug_mode_script);
 #endif
     }
     int load(const char *code) {
@@ -131,6 +140,16 @@ void update(const Module &main, rise::Tdb &db, uintptr_t context, uintptr_t mana
                 const auto bow = lua_tointeger(L, -1);
                 if (bow == (Bow | BowChargeR) || bow == (Bow | BowChargeX) || bow == (Bow | BowChargeZr))
                     result |= unsigned(bow);
+                lua_pop(L, 1);
+            }
+        }
+        if ((result & HuntHud) && !(result & (Menu | ItemPouch | Loading)) && r.wirebug_mode != LUA_NOREF) {
+            lua_rawgeti(L, LUA_REGISTRYINDEX, r.wirebug_mode);
+            if (lua_pcall(L, 0, 1, 0)) r.error();
+            else {
+                const auto mode = lua_isinteger(L, -1) ? lua_tointeger(L, -1) : 0;
+                if (mode == WirebugL || mode == WirebugZl || mode == WirebugR || mode == WirebugZr)
+                    result |= unsigned(mode);
                 lua_pop(L, 1);
             }
         }
