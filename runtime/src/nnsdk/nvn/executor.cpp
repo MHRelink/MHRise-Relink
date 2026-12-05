@@ -1355,6 +1355,24 @@ private:
         int type;
     };
     std::vector<TracedGpuDraw> traced_gpu_draws_;
+    struct TracedIndirectDraw {
+        uint64_t draw, args_address, count_address, index_address, index_bytes, vs, ps;
+        const uint8_t* snapshot;  // owned by traced_indirect_arena_, never an overlay or an in-flight slot
+        uint32_t args_bytes, max_draws, stride, cpu_count, count_mode;
+        uint32_t width, height, colors, depth_write;
+        bool indexed, recorded = false;
+    };
+    static constexpr uint64_t kIndirectTraceBytes = 2ull << 20;
+    static constexpr size_t kIndirectTraceDraws = 4096;
+    Staging traced_indirect_arena_{64 << 10, true};
+    std::vector<TracedIndirectDraw> traced_indirect_draws_;
+    uint64_t traced_indirect_frame_ = UINT64_MAX;
+    uint32_t traced_indirect_skipped_ = 0;
+    bool traced_indirect_submit_failed_ = false;
+    void trace_indirect_draw(const cmd::Draw& d, VkBuffer args, VkDeviceSize args_offset,
+                             VkBuffer count, VkDeviceSize count_offset, uint32_t cpu_count,
+                             bool vertex_count_check, uint64_t index_bytes);
+    void dump_indirect_trace();
     // DEPURACIÓN: con <datos>/profundidad_lequal, los draws con depth EQUAL usan LEQUAL (prueba en caliente).
     bool depth_lequal_ = false;
     // Fast depth test (<datos>/fast_depth, Graphics menu). MH Rise uses reversed Z: the pre-pass writes depth with GEQUAL
@@ -2923,6 +2941,7 @@ void Executor::finish(bool wait) {
     }
     recording_ = false;
     if (r != VK_SUCCESS) {
+        if (!traced_indirect_draws_.empty()) traced_indirect_submit_failed_ = true;
         NVN_LOG("vkQueueSubmit: %s\n", vk_result_name(r));
         crumb_report();
     } else {
@@ -7473,7 +7492,7 @@ VkPipeline Executor::pipeline(const cmd::Draw& d, VkRenderPass rp, Layout& l, ui
         }
         // The evaluation shader in its domain: Eden would make it isolines, and the game's terrain is quads. Lines
         // drew the wrong thing everywhere, and ARM's G57 driver aborted the game compiling it.
-        if (s == static_cast<int>(Stage::TessEval) && st_.stages[static_cast<int>(Stage::TessControl)] && NVN_FLAG("tess_accurate") && !NVN_FLAG("no_tess")) {
+        if (s == static_cast<int>(Stage::TessEval) && st_.stages[static_cast<int>(Stage::TessControl)]) {
             if (const int domain = tess_domain(*st_.stages[static_cast<int>(Stage::TessControl)])) {
                 v = geometry_variant(*const_cast<ProgramStage*>(st_.stages[s]), ~0ull, domain);
                 if (!v.module) return pipelines_[h] = VK_NULL_HANDLE;
@@ -7486,14 +7505,16 @@ VkPipeline Executor::pipeline(const cmd::Draw& d, VkRenderPass rp, Layout& l, ui
                            : d.primitive == 10 || d.primitive == 11 ? 2
                            : d.primitive == 12 || d.primitive == 13 ? 4
                                                                     : 3;
-            v = geometry_variant(*const_cast<ProgramStage*>(st_.stages[s]), vs->shader.output_generics, topology);
+            const ProgramStage* tes = st_.stages[static_cast<int>(Stage::TessEval)];
+            v = geometry_variant(*const_cast<ProgramStage*>(st_.stages[s]), (tes ? tes : vs)->shader.output_generics, topology);
             if (!v.module) return pipelines_[h] = VK_NULL_HANDLE;
         }
         // Un pixel shader que lee genéricos que la etapa anterior no escribe: el Adreno no enlaza ("input in_attrN not
         // declared in output from previous stage"). Su variante solo declara los que llegan; los demás se leen a cero.
         if (s == static_cast<int>(Stage::Fragment) && vs) {
             const ProgramStage* gs = key.skip_gs ? nullptr : st_.stages[static_cast<int>(Stage::Geometry)];
-            const uint64_t previous = gs ? gs->shader.output_generics : vs->shader.output_generics;
+            const ProgramStage* tes = st_.stages[static_cast<int>(Stage::TessEval)];
+            const uint64_t previous = (gs ? gs : tes ? tes : vs)->shader.output_generics;
             if (st_.stages[s]->shader.input_generics & ~previous) {
                 previous_for[s] = previous;
                 v = geometry_variant(*const_cast<ProgramStage*>(st_.stages[s]), previous, 0);
@@ -8062,12 +8083,10 @@ void Executor::draw(const cmd::Draw& in) {
             skip_draw(0);  // (tess)
             return;
         }
-        // Settings → Effects → Tessellation (the terrain's): Fast by default, isolines as the port first did, except on the
-        // ARM drivers whose compiler aborts the game on those (there, Off); Accurate, in its domain; Off, not drawn
+        // Fast keeps the terrain's domain with capped control levels; Accurate keeps its original levels; Off skips it.
         static const int tess_mode = [] {
-            const bool arm_old = vk()->props.vendorID == 0x13B5 && !vk()->draw_indexed_indirect_count;
-            const int mode = NVN_FLAG("no_tess") ? 2 : NVN_FLAG("tess_accurate") ? 0 : arm_old ? 2 : 1;
-            NVN_LOG("tessellation: %s\n", mode == 0 ? "accurate" : mode == 1 ? "fast (isolines)" : "off (not drawn)");
+            const int mode = NVN_FLAG("no_tess") ? 2 : NVN_FLAG("tess_accurate") ? 0 : 1;
+            NVN_LOG("tessellation: %s\n", mode == 0 ? "accurate" : mode == 1 ? "fast (low detail)" : "off (not drawn)");
             return mode;
         }();
         if (tess_mode == 2) {
@@ -8250,6 +8269,9 @@ void Executor::draw(const cmd::Draw& in) {
     if (draws_ <= kLoggedDraws) log_draw(d);
     // DEPURACIÓN: los draws con argumentos de la GPU (balas, partículas) se trazan siempre, con sus shaders.
     const bool gpu_counted = gpu_args != VK_NULL_HANDLE;
+    if (frame_ == trace_frame_ && full_trace_)
+        for (const ProgramStage* stage : st_.stages)
+            if (stage) dump_frame_shader(*stage, frame_);
     if (frame_ == trace_frame_ && (traced_draws_++ < trace_cap() || gpu_counted)) {
         trace_draw(d);
         log_draw(d);
@@ -8260,7 +8282,7 @@ void Executor::draw(const cmd::Draw& in) {
                                traced_in_list("NIER_TRAZA_SHADERS");  // DEPURACIÓN: "a,b,c": los shaders de esos draws
         // <datos>/full_trace: esta vez con shaders y render targets aunque NIER_TRAZA_LIGERA esté puesta.
         const char* light = NVN_FLAG("full_trace") ? nullptr : getenv("NIER_TRAZA_LIGERA");
-        for (int st = 0; st < kStages && dump_code && (gpu_counted || !(light && *light)); st++)  // escribir en la SD es lento: solo unos pocos
+        for (int st = 0; st < kStages && !full_trace_ && dump_code && (gpu_counted || !(light && *light)); st++)
             if (st_.stages[st])
                 dump_stage_code(*st_.stages[st], "traza" + std::to_string(traced_draws_) + "_" +
                                                      nvnshader::stage_name(static_cast<Stage>(st)));
@@ -8379,13 +8401,28 @@ void Executor::draw(const cmd::Draw& in) {
     auto prof_v = prof_t;
     const uint8_t* indices = d.index_type >= 0 ? reinterpret_cast<const uint8_t*>(d.index_address) : nullptr;
     const uint32_t isize = indices ? index_size(d.index_type) : 0;
+    size_t index_bytes = size_t{isize} * d.count;
+    if (gpu_args && indices) {
+        uint64_t base = 0, size = 0;
+        if (multi && index_window(d.index_address, &base, &size)) {
+            index_bytes = (size - (d.index_address - base)) / isize * isize;
+        } else {
+            size_t avail = 0;
+            uint64_t pool_start = 0, pool_size = 0;
+            if (pool_range(d.index_address, &pool_start, &pool_size)) avail = pool_start + pool_size - d.index_address;
+            index_bytes = std::min<size_t>(avail, multi ? kStagingChunk : size_t{1} << 20) / isize * isize;
+        }
+        if (frame_ == trace_frame_)
+            NVN_LOG("F indirecto en la GPU con índices: %zu bytes desde %#llx\n", index_bytes,
+                    static_cast<unsigned long long>(d.index_address));
+    }
     VkBuffer gpu_index = VK_NULL_HANDLE;  // índices que escribió la GPU
     VkDeviceSize gpu_index_offset = 0;
-    if (indices) {
-        const uint64_t bytes = uint64_t{isize} * std::max(d.count, 1);
-        if (const Overlay* o = find_overlay(d.index_address, bytes, &gpu_index_offset)) {
+    if (indices && index_bytes) {
+        // Indirect arguments can index beyond the first element; preserve GPU writes across the full window.
+        if (const Overlay* o = find_overlay(d.index_address, index_bytes, &gpu_index_offset)) {
             gpu_index = o->buffer;
-        } else if (!gpu_args && !gather_overlays(d.index_address, bytes, &gpu_index, &gpu_index_offset)) {
+        } else if (!gather_overlays(d.index_address, index_bytes, &gpu_index, &gpu_index_offset)) {
             skip_draw(11);
             return;
         }
@@ -8411,21 +8448,10 @@ void Executor::draw(const cmd::Draw& in) {
                 mirror_index_offset = off + (d.index_address - base);
             }
     }
-    // Cuántos índices leer: los del draw; con el número en la GPU y los índices en la CPU (p. ej. quads de
-    // balas o partículas, que la GPU cuenta) no se sabe: un rango generoso, hasta el final del memory pool.
-    size_t index_bytes = size_t{isize} * d.count;
-    if (gpu_args && indices && !gpu_index && !mirror_index) {
-        size_t avail = 0;
-        uint64_t pool_start = 0, pool_size = 0;
-        if (pool_range(d.index_address, &pool_start, &pool_size)) avail = pool_start + pool_size - d.index_address;
-        // Multi-draw: todas las mallas suelen compartir un buffer de índices (hasta lo que cabe en el staging).
-        index_bytes = std::min<size_t>(avail, multi ? kStagingChunk : size_t{1} << 20) / isize * isize;
-        if (frame_ == trace_frame_)
-            NVN_LOG("F indirecto en la GPU con índices de la CPU: %zu bytes desde %#llx\n", index_bytes,
-                    static_cast<unsigned long long>(d.index_address));
-    }
+    if (gpu_args && indices && !gpu_index && !mirror_index)
+        index_bytes = std::min<size_t>(index_bytes, multi ? kStagingChunk : size_t{1} << 20) / isize * isize;
     const BufferCache::Entry* cached_indices =
-        indices && !gpu_index && d.primitive != 7 && index_bytes
+        indices && !gpu_index && !mirror_index && d.primitive != 7 && index_bytes
             ? buffer_cache_.get(d.index_address, index_bytes, d.index_type, submit_index_)
             : nullptr;
     VkBuffer host_index = VK_NULL_HANDLE;  // ese rango, si cambia demasiado para la caché: copia directa
@@ -8566,6 +8592,11 @@ void Executor::draw(const cmd::Draw& in) {
         skip_draw(5);  // (bindless)
         return;
     }
+    const size_t indirect_trace_index = traced_indirect_draws_.size();
+    if (frame_ == trace_frame_ && full_trace_ && gpu_args)
+        trace_indirect_draw(in, gpu_args, gpu_args_offset, count_buf ? count_buf : check_buf,
+                            count_buf ? count_offset : check_offset, multi ? multi_draws : 1,
+                            !count_buf && check_buf, index_bytes);
     prof_split(1, prof_s);
     // 2. Render pass, pipeline. Con una barrera aplazada, el pase se corta aquí si este draw la necesita.
     if (in_render_pass_ && ((pending_barrier_ && writes_storage) || samples_target || writes_target)) {
@@ -9125,6 +9156,8 @@ void Executor::draw(const cmd::Draw& in) {
         vkCmdDraw(cmd_, static_cast<uint32_t>(d.count), std::max(d.instances, 1), static_cast<uint32_t>(d.first) - first_vertex,
                   static_cast<uint32_t>(d.base_instance));
     }
+    if (indirect_trace_index < traced_indirect_draws_.size())
+        traced_indirect_draws_[indirect_trace_index].recorded = true;
     if (writes_storage) storage_since_barrier_ = true;
     note_pass_writes();
     publish_storage_writes(textures, "imagen de un draw");
@@ -9856,8 +9889,11 @@ bool Executor::read_vertex_stream(BufferRange range, bool allow_mirror, VkBuffer
                     gather_frame_count_++;
                 }
             }
-            if (!buffer && gather_frame_count_ < kGatherMaxPerFrame && range.size <= kGatherWindowMax &&
-                range.size <= kGatherMaxBytesPerFrame - std::min(gather_frame_bytes_, kGatherMaxBytesPerFrame)) {
+            if (!buffer) {
+                // A copy budget must not replace GPU-written vertices with stale guest memory.
+                if (gather_frame_count_ >= kGatherMaxPerFrame || range.size > kGatherWindowMax ||
+                    range.size > kGatherMaxBytesPerFrame - std::min(gather_frame_bytes_, kGatherMaxBytesPerFrame))
+                    prof_gather_capped_++;
                 job.parts.clear();
                 if (gather_collect(range.address, range.size, job.parts)) {
                     job.al = alloc_read_snapshot(range.address, range.size);
@@ -9874,7 +9910,6 @@ bool Executor::read_vertex_stream(BufferRange range, bool allow_mirror, VkBuffer
                     jobs.push_back(std::move(job));
                 }
             }
-            if (!buffer) prof_gather_capped_++;
         }
     }
     if (buffer) {
@@ -10773,8 +10808,13 @@ void Executor::dispatch(const cmd::Dispatch& v) {
                 snprintf(b, sizeof b, " u%d %#llx+%llu", k,
                          (unsigned long long)st_.bindings[static_cast<int>(Stage::Compute)].uniforms[k].address,
                          (unsigned long long)st_.bindings[static_cast<int>(Stage::Compute)].uniforms[k].size), ssbos += b;
-        NVN_LOG("F dispatch %u %u %u%s |%s\n", x, y, z, cs && cs->module ? "" : " (sin shader)", ssbos.c_str());
-        if (cs) dump_stage_code(*cs, "traza_cs" + std::to_string(dispatches_));
+        NVN_LOG("F dispatch %u %u %u%s |%s | shader %016llx dispatch %llu\n", x, y, z,
+                cs && cs->module ? "" : " (sin shader)", ssbos.c_str(),
+                static_cast<unsigned long long>(cs ? cs->print : 0), static_cast<unsigned long long>(dispatches_));
+        if (cs) {
+            if (full_trace_) dump_frame_shader(*cs, frame_);
+            else dump_stage_code(*cs, "traza_cs" + std::to_string(dispatches_));
+        }
     }
     if (vigilar_nan_) {  // DEPURACIÓN: quién escribe lo que se cree o escriba en este dispatch (ver Provenance)
         const StageBindings& vb = st_.bindings[static_cast<int>(Stage::Compute)];
@@ -12208,7 +12248,7 @@ void Executor::profile_frame() {
         prof_merged_ = prof_merged_parts_ = prof_merged_bytes_ = prof_partial_patched_ = prof_split_ = 0;
     }
     if (prof_gather_ || prof_gather_capped_ || prof_gather_reused_)
-        NVN_LOG("perfil overlays: %.1f vertex stream copies per frame (%.1f streams, %.1f KB), %.1f reused, %.1f skipped by the cap%s\n",
+        NVN_LOG("perfil overlays: %.1f vertex stream copies per frame (%.1f streams, %.1f KB), %.1f reused, %.1f beyond the fast-copy budget%s\n",
                 prof_gather_ / double(period), prof_gather_streams_ / double(period), prof_gather_bytes_ / 1024.0 / double(period),
                 prof_gather_reused_ / double(period), prof_gather_capped_ / double(period),
                 !gather_vertex_streams_ ? " (no_gather_vertex_streams)" : "");
@@ -12429,6 +12469,121 @@ void Executor::profile_frame() {
     prof_draws_ = draws_;
 }
 
+void Executor::trace_indirect_draw(const cmd::Draw& d, VkBuffer args, VkDeviceSize args_offset,
+                                   VkBuffer count, VkDeviceSize count_offset, uint32_t cpu_count,
+                                   bool vertex_count_check, uint64_t index_bytes) {
+    const bool multi = d.draw_count != 0;
+    const uint64_t one = d.index_type >= 0 ? 20 : 16;
+    const uint64_t maximum = multi && d.max_draws > 0 ? uint32_t(d.max_draws) : 1;
+    const uint64_t stride = multi && d.stride > 0 ? uint32_t(d.stride) : one;
+    const uint64_t count_bytes = count ? 4 : 0;
+    if ((multi && (d.max_draws <= 0 || d.stride < int(one))) || stride % 4 ||
+        maximum - 1 > (kIndirectTraceBytes - one - count_bytes) / stride ||
+        traced_indirect_draws_.size() >= kIndirectTraceDraws ||
+        (traced_indirect_frame_ != UINT64_MAX && traced_indirect_frame_ != frame_)) {
+        traced_indirect_skipped_++;
+        return;
+    }
+    const uint64_t bytes = stride * (maximum - 1) + one;
+    const uint64_t need = bytes + count_bytes;
+    if (traced_indirect_arena_.used() > kIndirectTraceBytes - need) {
+        traced_indirect_skipped_++;
+        return;
+    }
+    const auto a = traced_indirect_arena_.alloc(need, 4);
+    if (!a.data) {
+        traced_indirect_skipped_++;
+        return;
+    }
+    // Copy the bound buffers before this draw, not a mutable overlay pointer at the end of the frame.
+    split_why_ = "indirect trace snapshot";
+    end_render_pass();
+    targets_changed_ = true;
+    begin();
+    note_gpu_work();
+    sync_memory(cmd_, prior_writes, transfer_read);
+    VkBufferCopy copy{args_offset, a.offset, bytes};
+    vkCmdCopyBuffer(cmd_, args, a.buffer, 1, &copy);
+    if (count) {
+        copy = {count_offset, a.offset + bytes, 4};
+        vkCmdCopyBuffer(cmd_, count, a.buffer, 1, &copy);
+    }
+    sync_memory(cmd_, {VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT},
+                {VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT,
+                 VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_HOST_READ_BIT});
+    const auto* vs = st_.stages[static_cast<int>(Stage::Vertex)];
+    const auto* ps = st_.stages[static_cast<int>(Stage::Fragment)];
+    const Texture* target = st_.rt.depth ? st_.rt.depth : st_.rt.count ? st_.rt.colors[0] : nullptr;
+    traced_indirect_draws_.push_back({uint64_t(traced_draws_), d.indirect, d.draw_count, d.index_address,
+        index_bytes, vs ? vs->print : 0, ps ? ps->print : 0, a.data, uint32_t(bytes), uint32_t(maximum),
+        uint32_t(stride), cpu_count, count ? vertex_count_check ? 2u : 1u : 0u,
+        uint32_t(target ? target->desc.width : 0), uint32_t(target ? target->desc.height : 0), uint32_t(st_.rt.count),
+        uint32_t(st_.depth_stencil.depth_write), d.index_type >= 0});
+    traced_indirect_frame_ = frame_;
+}
+
+void Executor::dump_indirect_trace() {
+    if (!traced_indirect_draws_.empty()) {
+        VkResult result;
+        {
+            std::lock_guard qlock(vk_queue_mutex());
+            result = vkQueueWaitIdle(vk()->queue);
+        }
+        if (result != VK_SUCCESS) {
+            NVN_LOG("F GPU indirect snapshots unavailable: %s\n", vk_result_name(result));
+            return;  // Keep the arena alive until a later successful wait, even if the queue failed.
+        }
+        wait_all();
+        if (traced_indirect_submit_failed_) {
+            NVN_LOG("F GPU indirect snapshots unavailable: a command buffer submission failed\n");
+        } else {
+            const std::string dir = "/storage/emulated/0/NieR-volcados";
+            mkdir(dir.c_str(), 0777);
+            const std::string path = dir + "/f" + std::to_string(traced_indirect_frame_) + "_indirect.txt";
+            if (FILE* out = fopen(path.c_str(), "w")) {
+                fprintf(out, "frame %llu; GPU snapshots copied immediately before each draw; "
+                             "count_mode: 0=CPU, 1=indirect count, 2=vertex count check\n",
+                        static_cast<unsigned long long>(traced_indirect_frame_));
+                for (const auto& g : traced_indirect_draws_) {
+                    uint32_t raw_count = g.cpu_count;
+                    if (g.count_mode) memcpy(&raw_count, g.snapshot + g.args_bytes, 4);
+                    fprintf(out, "draw %llu vs %016llx ps %016llx target %ux%u colors %u depth_write %u "
+                                 "args %#llx count %#llx count_mode %u raw_count %u max %u stride %u "
+                                 "indexed %u indices %#llx index_bytes %llu recorded %u\n",
+                            static_cast<unsigned long long>(g.draw), static_cast<unsigned long long>(g.vs),
+                            static_cast<unsigned long long>(g.ps), g.width, g.height, g.colors, g.depth_write,
+                            static_cast<unsigned long long>(g.args_address), static_cast<unsigned long long>(g.count_address),
+                            g.count_mode, raw_count, g.max_draws, g.stride, unsigned(g.indexed),
+                            static_cast<unsigned long long>(g.index_address), static_cast<unsigned long long>(g.index_bytes),
+                            unsigned(g.recorded));
+                    for (uint32_t k = 0; k < g.max_draws; k++) {
+                        uint32_t e[5]{};
+                        memcpy(e, g.snapshot + uint64_t(k) * g.stride, g.indexed ? 20 : 16);
+                        fprintf(out, "  arg %u active %u: %u %u %u %d %u\n", k,
+                                unsigned(g.recorded && k < std::min(raw_count, g.max_draws)), e[0], e[1], e[2],
+                                g.indexed ? int32_t(e[3]) : 0, g.indexed ? e[4] : e[3]);
+                    }
+                }
+                const bool written = !ferror(out);
+                const bool closed = fclose(out) == 0;
+                NVN_LOG("F GPU indirect snapshots: %zu draws, %llu bytes, %u omitted, %s: %s\n",
+                        traced_indirect_draws_.size(), static_cast<unsigned long long>(traced_indirect_arena_.used()),
+                        traced_indirect_skipped_, written && closed ? "saved" : "INCOMPLETE", path.c_str());
+            } else {
+                NVN_LOG("F GPU indirect snapshots: could not open %s\n", path.c_str());
+            }
+        }
+    } else if (traced_indirect_skipped_) {
+        NVN_LOG("F GPU indirect snapshots: %u omitted, none saved\n", traced_indirect_skipped_);
+    }
+    traced_indirect_draws_.clear();
+    traced_indirect_arena_.reset();
+    traced_indirect_arena_.trim(0);
+    traced_indirect_frame_ = UINT64_MAX;
+    traced_indirect_skipped_ = 0;
+    traced_indirect_submit_failed_ = false;
+}
+
 void Executor::dump_frame(Texture* presented) {
     std::lock_guard lock(g_mutex);
 #if __has_include("hud_probe/hud_probe.h")
@@ -12438,6 +12593,7 @@ void Executor::dump_frame(Texture* presented) {
         std::string f = std::to_string(frame_);
         if (presented) dump(*presented, "f" + f + "_ventana");
         finish(true);  // DEPURACIÓN: la GPU ha escrito ya las listas compactadas
+        dump_indirect_trace();
         for (size_t k = 0; k < traced_gpu_draws_.size() && k < 120; k++) {
             const TracedGpuDraw& g = traced_gpu_draws_[k];
             const auto* args = reinterpret_cast<const uint32_t*>(g.args);

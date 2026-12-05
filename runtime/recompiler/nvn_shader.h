@@ -99,6 +99,7 @@ struct Options {
     // Tessellation evaluation: the domain instead, 1 + Eden's TessPrimitive (isolines, triangles, quads); 0, isolines.
     // NVN keeps it out of the shader's code; nvn::tess_domain reads it from what the control shader writes.
     int input_topology = 0;
+    bool tess_low_detail = false;  // Tessellation control: cap positive levels at one, keeping the evaluation domain.
     // Vertex: el tipo de cada atributo según el formato con el que llega (4 bits por atributo, el AttributeType de Eden:
     // 0 float, 1 entero con signo, 2 sin signo, 3 y 4 enteros que se pasan a float). El Maxwell lee los atributos
     // enteros tal cual, como bits en el registro; Vulkan solo define un formato UINT/SINT en una entrada entera. Con todo

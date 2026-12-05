@@ -86,6 +86,10 @@ private:
 extern int g_window_origin_mode;
 extern int g_depth_mode;
 
+struct ProgramStage;
+// Diagnostic frame capture: bounded, content-deduplicated code/constants and control header.
+void dump_frame_shader(const ProgramStage& stage, uint64_t frame);
+
 }  // namespace nvn
 
 #define NVN_PROC(fn) static ::nvn::ProcRegistrar nvn_proc_##fn(#fn, reinterpret_cast<void*>(&fn))

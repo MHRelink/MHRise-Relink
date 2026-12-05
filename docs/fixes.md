@@ -5,6 +5,19 @@ where one exists, so the old behaviour can be compared.
 
 ## Graphics
 
+**Missing mesh sections when CPU and GPU data share a buffer.** Mixed vertex streams previously fell back to stale
+guest memory after the copy budget was reached; those reads now keep the GPU portions in a complete snapshot.
+Indirect draws also checked only the first index and skipped mixed-index snapshots. They now check and combine the
+whole existing index window, preserving the multi-draw mirror's extent. CPU-only mirror reads keep their fast path.
+Host fixtures reproduce both old failures and check the final mixed bytes; the reported scene still needs device verification.
+
+**Terrain holes with Fast tessellation, including the system Vulkan driver.** Fast used an isoline evaluation domain
+for triangle/quad terrain; older ARM drivers skipped those draws altogether. Fast now uses the terrain's actual domain
+and caps only control-stage tessellation levels above one, preserving patch discard values. Accurate keeps the game's
+levels, and Off still skips tessellated draws. Following stages use the evaluation shader's outputs where present.
+The translator fingerprint invalidates old shader and pipeline warm records. Host regressions cover the level writes
+and mode wiring; the reported phone/scene still needs an on-device check.
+
 **Redundant full GPU barrier before compute with `barrier_bits`.** Each dispatch already orders prior writes into
 compute and its results into all later accesses. A fragment-only NVN barrier additionally triggered an ALL → ALL
 barrier between those dependencies. That fallback is removed; the compute dependencies and Adreno's 4-byte fills

@@ -69,6 +69,12 @@ try {
     & "$Out/mhgu_display_test.exe"; Check 'Display test'
     & python "$PSScriptRoot/executor_sync_routing_test.py"
     Check 'Executor synchronization routing tests'
+    & python "$PSScriptRoot/tessellation_mode_test.py" "$Out/tessellation"
+    Check 'Tessellation mode tests'
+    & python "$PSScriptRoot/mixed_vertex_stream_test.py" "$Out/mixed-vertex"
+    Check 'Mixed vertex stream tests'
+    & python "$PSScriptRoot/mixed_index_stream_test.py" "$Out/mixed-index"
+    Check 'Mixed index stream tests'
     & cl.exe /nologo /utf-8 /std:c++20 /EHsc /I "$root/runtime/src" /I "$root/runtime/recompiler" /I "$root/runtime/external/volk" /I "$Out/include" "$PSScriptRoot/dispatch_sync_test.cpp" "/Fo$Out/" "/Fe$Out/dispatch_sync_test.exe"
     Check 'Dispatch synchronization compile'
     & "$Out/dispatch_sync_test.exe"; Check 'Dispatch synchronization test'

@@ -355,10 +355,9 @@ final class SettingsMenu implements RiseOptionalModules.Menu {
                         + "GPU work in one of the heaviest passes. Applies at once.", "相对于游戏默认值的阴影贴图大小。调低后阴影边缘更模糊，阴影绘制的 GPU 开销也会降低。立即生效。"),
                 new String[] {tr("Game's", "游戏默认"), tr("Half", "二分之一"), tr("Quarter", "四分之一")}, new String[] {null, "shadow_half", "shadow_quarter"});
         exclusive(tr("Tessellation", "曲面细分"),
-                tr("The extra detail the game adds to some ground. Fast: a cheap version that leaves most of that detail "
-                        + "out (on ARM's older drivers, which crash on it, the same as Off). Accurate: drawn as the game "
-                        + "means it, more GPU work. Off: not drawn, the least. Next start.",
-                        "游戏为部分地面添加的额外细节。快速：省略大部分细节的低开销版本（在会因此崩溃的 ARM 旧驱动上等同于关闭）。精确：按游戏原样绘制，GPU 开销更高。关闭：不绘制，开销最低。下次启动生效。"),
+                tr("The extra detail the game adds to some ground. Fast: draws surfaces with reduced subdivision. "
+                        + "Accurate: keeps the game's subdivision levels, more GPU work. Off: not drawn, the least. Next start.",
+                        "游戏为部分地面添加的额外细节。快速：保留地形面，降低细分量。精确：保留游戏的细分等级，GPU 开销更高。关闭：不绘制，开销最低。下次启动生效。"),
                 new String[] {tr("Fast", "快速"), tr("Accurate", "精确"), tr("Off", "关闭")}, new String[] {null, "tess_accurate", "no_tess"});
         flag(tr("Dynamic shadows", "动态阴影"),
                 tr("Shadows of things that move (hunters, monsters, swaying plants), like the PC's option. Off: only the "

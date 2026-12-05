@@ -96,6 +96,7 @@ struct RuntimeInfo {
     TessPrimitive tess_primitive{};
     TessSpacing tess_spacing{};
     bool tess_clockwise{};
+    bool tess_low_detail{};
 
     InputTopology input_topology{};
 

@@ -495,6 +495,11 @@ void EmitSetPatch(EmitContext& ctx, IR::Patch patch, Id value) {
             throw NotImplementedException("Patch {}", patch);
         }
     }()};
+    if (ctx.stage == Stage::TessellationControl && ctx.runtime_info.tess_low_detail && !IR::IsGeneric(patch)) {
+        // Keep zero, negative and NaN levels: they can discard a patch.
+        const Id one{ctx.Const(1.0f)};
+        value = ctx.OpSelect(ctx.F32[1], ctx.OpFOrdGreaterThan(ctx.U1, value, one), one, value);
+    }
     ctx.OpStore(pointer, value);
 }
 

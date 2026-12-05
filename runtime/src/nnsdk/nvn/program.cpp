@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cerrno>
 #include <condition_variable>
 #include <cstdlib>
 #include <cstring>
@@ -324,6 +325,7 @@ bool translation_key(const nvn::ProgramStage& stage, size_t bound, const nvnshad
     h.u32(o.nonuniform_indexing);
     h.u64(o.previous_stores);
     h.u32(static_cast<uint32_t>(o.input_topology));
+    h.u32(o.tess_low_detail);
     if (o.input_types) h.u32(0x54495053), h.u64(o.input_types);  // (solo con atributos enteros: las claves de siempre no cambian)
     h.u32(o.subgroup_size);
     h.u32(o.subgroup_stages);
@@ -405,6 +407,11 @@ bool translate_stage(nvn::ProgramStage& out, uint64_t previous_stores = ~0ull, i
     }
     options.previous_stores = previous_stores;
     options.input_topology = input_topology;
+    if (magic == nvnshader::kNvnCodeMagic && bound >= nvnshader::kNvnHeaderSize + sizeof(uint32_t)) {
+        uint32_t common0 = 0;
+        memcpy(&common0, reinterpret_cast<const uint8_t*>(out.code) + nvnshader::kNvnHeaderSize, sizeof common0);
+        options.tess_low_detail = (common0 >> 10 & 0xF) == 2 && !NVN_FLAG("tess_accurate") && !NVN_FLAG("no_tess");
+    }
     options.input_types = input_types;
     if (nvn::VkContext* c = nvn::vk()) {
         options.subgroup_size = c->subgroup.subgroupSize;
@@ -1470,6 +1477,140 @@ bool nvn::shader_cache_ready(int timeout_ms) {
 
 bool nvn::cached_translation(const spirv_cache::Key& key, nvnshader::Translated& out) {
     return nvn::spirv_cache::global().find(key, out);
+}
+
+namespace {
+// Frame-shader capture limits/state. This path only runs for a requested diagnostic frame.
+constexpr size_t kFrameShaderCodeLimit = 1u << 20;
+constexpr size_t kFrameShaderConstantsLimit = 1u << 16;
+constexpr size_t kFrameShaderControlBytes = nvn::shader_pack::kControlBytes;
+constexpr size_t kFrameShaderTotalLimit = 32u << 20;
+constexpr size_t kFrameShaderUniqueLimit = 1024;
+constexpr unsigned kFrameShaderFailureLimit = 32;
+struct FrameShaderDumpState {
+    std::mutex mutex;
+    uint64_t frame = 0;
+    bool started = false, limit_logged = false;
+    size_t total_bytes = 0;
+    unsigned failures = 0, mismatches = 0;
+    std::unordered_set<nvn::spirv_cache::Key, nvn::spirv_cache::KeyHash> saved;
+};
+
+uint64_t frame_shader_print(const uint8_t* code, size_t size) {
+    uint64_t hash = 0xcbf29ce484222325ULL;
+    for (size_t k = 0; k < size; ++k) hash = (hash ^ code[k]) * 0x100000001b3ULL;
+    return hash;
+}
+
+bool write_frame_shader_file(const std::string& path, const std::vector<uint8_t>& bytes, size_t& written) {
+    written = 0;
+    FILE* file = fopen(path.c_str(), "wb");
+    if (!file) return false;
+    written = fwrite(bytes.data(), 1, bytes.size(), file);
+    const int closed = fclose(file);
+    return written == bytes.size() && closed == 0;
+}
+// End frame-shader capture limits/state.
+}  // namespace
+
+void nvn::dump_frame_shader(const ProgramStage& stage, uint64_t frame) {
+    static FrameShaderDumpState state;
+    std::lock_guard lock(state.mutex);
+    if (!state.started || state.frame != frame) {
+        state.frame = frame;
+        state.started = true;
+        state.limit_logged = false;
+        state.total_bytes = 0;
+        state.failures = 0;
+        state.mismatches = 0;
+        state.saved.clear();
+    }
+    auto failed = [&](const char* reason, size_t code_bytes = 0, size_t control_bytes = 0) {
+        ++state.failures;
+        NVN_LOG("frame shader frame=%llu print=%016llx file=- code_bytes=%zu control_bytes=%zu status=failed reason=%s\n",
+                static_cast<unsigned long long>(frame), static_cast<unsigned long long>(stage.print),
+                code_bytes, control_bytes, reason);
+    };
+    if (state.saved.size() >= kFrameShaderUniqueLimit || state.total_bytes >= kFrameShaderTotalLimit ||
+        state.failures >= kFrameShaderFailureLimit) {
+        if (!state.limit_logged) {
+            NVN_LOG("frame shader frame=%llu print=%016llx file=- code_bytes=0 control_bytes=0 status=limit unique=%zu total_bytes=%zu failures=%u\n",
+                    static_cast<unsigned long long>(frame), static_cast<unsigned long long>(stage.print),
+                    state.saved.size(), state.total_bytes, state.failures);
+            state.limit_logged = true;
+        }
+        return;
+    }
+    if (!stage.code || !stage.control) return failed("missing_code_or_control");
+    std::vector<uint8_t> control(kFrameShaderControlBytes);
+    size_t copied = safe_copy(control.data(), stage.control, control.size());
+    if (copied != control.size()) return failed("short_control_read", 0, copied);
+    uint32_t begin = 0, end = 0;
+    memcpy(&begin, control.data() + 0x700, sizeof begin);
+    memcpy(&end, control.data() + 0x704, sizeof end);
+    if (!begin || begin > kFrameShaderCodeLimit || end < begin || end - begin > kFrameShaderConstantsLimit)
+        return failed("invalid_code_or_constants_length", 0, control.size());
+    if (stage.constants > stage.code &&
+        (stage.constants - stage.code != begin || stage.constants_size != end - begin))
+        return failed("stage_constants_disagree_with_control", 0, control.size());
+    const size_t code_bytes = end;
+    const size_t bound = code_bound(stage.code);
+    if (!bound || code_bytes > bound) return failed("pool_bound_truncates_code_or_constants", 0, control.size());
+    const size_t total_bytes = code_bytes + control.size();
+    if (total_bytes > kFrameShaderTotalLimit - state.total_bytes) {
+        if (!state.limit_logged) {
+            NVN_LOG("frame shader frame=%llu print=%016llx file=- code_bytes=0 control_bytes=%zu status=limit requested_bytes=%zu total_bytes=%zu\n",
+                    static_cast<unsigned long long>(frame), static_cast<unsigned long long>(stage.print),
+                    control.size(), total_bytes, state.total_bytes);
+            state.limit_logged = true;
+        }
+        return;
+    }
+    std::vector<uint8_t> code(code_bytes), verify_code(code_bytes), verify_control(control.size());
+    copied = safe_copy(code.data(), reinterpret_cast<const void*>(stage.code), code.size());
+    if (copied != code.size()) return failed("short_code_read", copied, control.size());
+    const size_t checked_code = safe_copy(verify_code.data(), reinterpret_cast<const void*>(stage.code), verify_code.size());
+    const size_t checked_control = safe_copy(verify_control.data(), stage.control, verify_control.size());
+    if (checked_code != code.size() || checked_control != control.size() || code != verify_code || control != verify_control)
+        return failed("changed_or_short_verification_snapshot", checked_code, checked_control);
+    spirv_cache::Hasher hasher;
+    hasher.u64(code.size());
+    hasher.bytes(code.data(), code.size());
+    hasher.u64(control.size());
+    hasher.bytes(control.data(), control.size());
+    const spirv_cache::Key hash = hasher.key();
+    const uint64_t actual_print = frame_shader_print(code.data(), begin);
+    if (stage.print && stage.print != actual_print && state.mismatches++ < kFrameShaderFailureLimit)
+        NVN_LOG("frame shader frame=%llu print=%016llx actual_print=%016llx code_bytes=%zu control_bytes=%zu status=print_mismatch\n",
+                static_cast<unsigned long long>(frame), static_cast<unsigned long long>(stage.print),
+                static_cast<unsigned long long>(actual_print), code.size(), control.size());
+    if (state.saved.contains(hash)) return;
+    const char* print_state = !stage.print ? "untranslated" : stage.print == actual_print ? "match" : "mismatch";
+    char name[160];
+    snprintf(name, sizeof name, "/storage/emulated/0/NieR-volcados/f%llu_p%016llx_h%016llx%016llx",
+             static_cast<unsigned long long>(frame), static_cast<unsigned long long>(stage.print),
+             static_cast<unsigned long long>(hash.a), static_cast<unsigned long long>(hash.b));
+    const std::string code_path = std::string(name) + ".code", control_path = std::string(name) + "_ctrl.code";
+    if (mkdir("/storage/emulated/0/NieR-volcados", 0777) != 0 && errno != EEXIST)
+        return failed("mkdir", 0, 0);
+    size_t written_code = 0, written_control = 0;
+    const bool code_ok = write_frame_shader_file(code_path, code, written_code);
+    const bool control_ok = code_ok && write_frame_shader_file(control_path, control, written_control);
+    if (!code_ok || !control_ok) {
+        std::remove(code_path.c_str());
+        std::remove(control_path.c_str());
+        ++state.failures;
+        NVN_LOG("frame shader frame=%llu print=%016llx actual_print=%016llx file=%s code_bytes=%zu control_bytes=%zu status=failed reason=file_write\n",
+                static_cast<unsigned long long>(frame), static_cast<unsigned long long>(stage.print),
+                static_cast<unsigned long long>(actual_print), name, written_code, written_control);
+        return;
+    }
+    state.saved.insert(hash);
+    state.total_bytes += total_bytes;
+    NVN_LOG("frame shader frame=%llu print=%016llx actual_print=%016llx file=%s code_bytes=%zu constants_bytes=%u control_bytes=%zu status=complete print_state=%s unique=%zu total_bytes=%zu\n",
+            static_cast<unsigned long long>(frame), static_cast<unsigned long long>(stage.print),
+            static_cast<unsigned long long>(actual_print), name, written_code, end - begin, written_control,
+            print_state, state.saved.size(), state.total_bytes);
 }
 
 void nvn::dump_stage_code(const ProgramStage& stage, const std::string& name) {

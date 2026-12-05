@@ -42,6 +42,21 @@ The frame goes to `/storage/emulated/0/NieR-volcados/`:
 | `fNNNN_rtK_p16.pgm` | A depth target as 16-bit greyscale. |
 | `fNNNN_rtK_cL…` | Layer L of an array target, such as the shadow cascades. |
 | `fNNNN_rtK.raw` | Raw bytes, for formats with no picture. |
+| `fNNNN_pPRINT_hHASH.code`, `_ctrl.code` | Complete code/constants and the full `0x880`-byte control section, deduplicated by content. |
+| `fNNNN_indirect.txt` | The actual bound indirect arguments and counts, copied on the GPU before each indirect draw. |
+
+Complete captures (`completa` or `request_trace(true)`) collect shaders from every draw/dispatch, independently of
+the legacy light-shader filter. Each frame allows 1024 unique shader pairs / 32 MiB, with 1 MiB of code and 64 KiB of
+constants per shader. `frame shader` log entries report actual fingerprints, incomplete reads, changed snapshots and
+limits. These files go into the existing report zip; collecting the separate historical `shaders/` folder is unnecessary.
+
+Indirect snapshots have a separate 2 MiB / 4096-draw arena, preserved across submissions and overlay reuse until a
+successful GPU wait. The text records both count modes (native indirect-count and vertex-count-check fallback),
+CPU counts, all bounded argument entries, and whether the draw command was recorded. Failed submissions invalidate
+the snapshots; omitted records and file errors are logged. `argumentos antes` / `número antes` remain old CPU-visible
+values and must not substitute for this file. Snapshot transfers split render passes and add synchronization only in
+the captured frame, so retain its image and note whether the defect still appears during capture. This is diagnostic
+support, not a confirmed terrain repair.
 
 In the log, that frame's commands start with `F `:
 
