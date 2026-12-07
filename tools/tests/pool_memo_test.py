@@ -230,7 +230,7 @@ int main() {
                .replace("@STATE@", state).replace("@BASELINE_STATE@", baseline_state)
                .replace("@CONSTANTS@", constants).replace("@LOOKUP@", lookup)
                .replace("@WINDOW@", function(production, "bool Executor::index_window(")))
-    output = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("D:/Temp/Codex/rise-pool-memo-test")
+    output = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "build/test-output/rise-pool-memo-test"
     output.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix="run-", dir=output))
     source = run / "pool_memo_test.cpp"

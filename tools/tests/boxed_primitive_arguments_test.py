@@ -155,8 +155,8 @@ int main() {
 }
 '''
     harness = harness.replace("@ENUM@", enum).replace("@HELPERS@", helpers)
-    output = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("D:/Temp/Codex/reframework-boxed-primitives")
-    library = Path(sys.argv[2]) if len(sys.argv) > 2 else Path("D:/Temp/Codex/hud-map-fix-tests/lua-host.lib")
+    output = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "build/test-output/reframework-boxed-primitives"
+    library = Path(sys.argv[2]) if len(sys.argv) > 2 else ROOT / "build/test-output/rise-touch-modules/lua-host.lib"
     lua = ROOT / "build/android-release-Ninja/_deps/lua54-src/src"
     if not lua.is_dir():
         lua = ROOT / "build/android-release/_deps/lua54-src/src"

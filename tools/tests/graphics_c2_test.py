@@ -175,9 +175,7 @@ int main() {
         "RESET": reset,
     }.items():
         harness = harness.replace(f"@{marker}@", value)
-    output = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("D:/Temp/Codex/rise-graphics-c2-test")
-    if os.name == "nt" and output.resolve().drive.upper() != "D:":
-        raise SystemExit("Test output must stay on D:.")
+    output = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "build/test-output/rise-graphics-c2-test"
     output.mkdir(parents=True, exist_ok=True)
     run_dir = Path(tempfile.mkdtemp(prefix="run-", dir=output))
     source = run_dir / "graphics_c2_test.cpp"

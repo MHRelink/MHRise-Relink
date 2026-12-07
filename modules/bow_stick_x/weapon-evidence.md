@@ -10,7 +10,7 @@
 
 ## JP 16.0.2 原始文件
 
-- ELF：`D:/Temp/Codex/rise-jp-1602-static/main.elf`
+- ELF：`main.elf`（私有本地原始输入，不随仓库分发）
 - SHA-256：`bb1fca831e6d26a74c4d214d06a89c70a2e5ad5b602eb57c63f1f1bc92818c63`
 - Build ID：`d2fd97779381fb9a836c674192d0133adbf4acac`
 - 类型与签名取自该 ELF 内的 TDB71；方法地址通过原生类型描述、直接方法表和 ELF 重定位交叉解析。
@@ -72,11 +72,11 @@
 
 调用只使用当前 `live_read.cpp` 已有的 managed singleton、实例零参 `call()`、枚举整数返回和布尔返回；无需新增静态调用、SDK 能力或固定地址。模式探针没有依赖 `auto_run` 目录或奔跑开关。
 
-模式静态证据与可复核脚本：
+模式静态证据与可复核脚本（私有本地附件，不随仓库分发）：
 
-`D:/Temp/Codex/mhrise-bow-charge-mode-20261204/charge-mode-evidence.py`
+`charge-mode-evidence.py`
 
-`D:/Temp/Codex/mhrise-bow-charge-mode-20261204/charge-mode-evidence.txt`
+`charge-mode-evidence.txt`
 
 ## 本地验证
 
@@ -90,5 +90,5 @@
 
 - `tests/bow_state_test.lua`：覆盖 `0..55` 的武器值、`13` 与另一枚举的 `10`、严格布尔收拔刀状态、收刀与异常时跳过输入采样、R/X/ZR 模式、非布尔模式、未知及复合肩键、缺失对象、SDK / 方法 / 字段异常，以及运行中切换收拔刀、武器、模式、肩键、玩家和输入对象后即时更新及失效释放。
 - 生产脚本只依赖 Lua 基础库的 `pcall` 与已提供的 SDK，不依赖额外 Lua 库。
-- 静态核验脚本与原始输出：`D:/Temp/Codex/mhrise-bow-stick-x-20261204-150905/weapon-evidence.py`、`weapon-evidence.txt`。
+- 静态核验脚本与原始输出：`weapon-evidence.py`、`weapon-evidence.txt`（私有本地附件，不随仓库分发）。
 - 本页记录真实二进制静态核验与本地单测，未将其表述为真机操作验收。

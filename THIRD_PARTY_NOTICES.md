@@ -23,6 +23,7 @@ This project is licensed under GPL-3.0-or-later. It uses or includes the followi
 | [FFmpeg](https://ffmpeg.org/legal.html) 9.0.2 | Optional MP4 demuxer, configured by `tools/build_ffmpeg.sh` | LGPL-2.1-or-later in this configuration |
 | [libarchive-android](https://github.com/zhanghai/libarchive-android) | Reading mod archives and compressed original texture headers on Android | Apache-2.0 bindings; libarchive and bundled codec notices in `android/assets/licenses/mod-archives.txt` |
 | [libadrenotools](https://github.com/bylaws/libadrenotools) and liblinkernsbypass | Loading the user's own Adreno driver (`runtime/external/libadrenotools`, unmodified) | BSD-2-Clause, Copyright (c) 2021 Billy Laws (text in its `LICENSE`) |
+| [Mesa / Turnip](https://docs.mesa3d.org/drivers/freedreno.html) | Optional bundled Vulkan driver (`modules/baked_driver/assets/turnip_baked.zip`), identified by its own metadata as Turnip Gen8 V37 patched, package 7, by StevenMXZ | Mesa primarily uses MIT, with per-file licenses; see the package provenance note below and [Mesa's license information](https://docs.mesa3d.org/license.html). |
 | [BOTWRecompAndroid](https://github.com/mamcjr/BOTWRecompAndroid) | The approach of `astc::from_bc1` (BC1 blocks turned into ASTC blocks directly: its `runtime/nvn/bc1_astc.c`); the code here is written from the ASTC specification | MIT, Copyright (c) 2026 Peiikai |
 | [Arm ASTC Encoder (astcenc)](https://github.com/ARM-software/astc-encoder) 5.7.0 | Re-encoding BC textures as ASTC on GPUs without BC (`runtime/external/astcenc`, library sources only, unmodified) | Apache-2.0, Copyright 2020-2026 Arm Limited (text in its `LICENSE.txt`) |
 | [volk](https://github.com/zeux/volk) | Vulkan function loader, so the driver can be the system's or the user's (`runtime/external/volk`, unmodified) | MIT, Copyright (c) 2018-2026 Arseny Kapoulkine (text in its `LICENSE.md`) |
@@ -30,6 +31,12 @@ This project is licensed under GPL-3.0-or-later. It uses or includes the followi
 | [MHGU-Relink](https://github.com/MEKCCK/MHGU-Relink) | NVN/Vulkan compatibility adaptations, including viewport/scissor handling; scope documented in [docs/nvn-vulkan-adaptation.md](docs/nvn-vulkan-adaptation.md) | MIT, Copyright (c) 2026 Rokk (notice below) |
 
 Lossless Scaling and its `Lossless.dll` are not distributed here; the DLL must come from the user's own purchase.
+
+The bundled Turnip archive contains `meta.json` and `libvulkan_freedreno.so`. Its metadata reports vendor Mesa,
+driver version Vulkan 1.4.359 and minimum Android API 28. The archive does not include its exact patched source
+revision or license notices, so its metadata alone does not establish the full source or redistribution terms of
+this particular build. The upstream Mesa license page directs readers to each source file's license; the
+project-wide GPL license does not replace those component notices.
 
 This project is independently maintained by the community. It has no affiliation or partnership with Capcom or the official development or publishing teams for its games. They do not sponsor or endorse this project. Rights to Monster Hunter Rise, its DLC and associated trademarks belong to their respective owners.
 

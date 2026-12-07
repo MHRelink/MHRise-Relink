@@ -14,4 +14,4 @@
 
 复用现有 `create_hud_transform(true)`；仅在此模块检测 View 地址变化时重建变换闭包，以新对象的原始坐标为基线，避免分辨率变化后重建仍继承旧对象的绝对位置。暂时无法取得已移动 View 时保留 active，保证归零请求可在 View 返回后完成。
 
-可重复原始证据位于 `D:/Temp/Codex/mhrise-ammo-hud-20261204/`：`ammo-types.txt`、`ammo-methods.txt`、`gui-methods.txt`、`ammo-manager.txt`、`ammo-evidence.py`。这是独立任务弹药 HUD、且 `_BulletSliderView` 是其唯一专用 View，可由静态代码及 TDB 确认；实际资源中的所有父子连接仍需 GUI 资源树或真机画面验收，本轮没有设备控件树或真机验收。
+可重复原始证据为私有本地附件，不随仓库分发：`ammo-types.txt`、`ammo-methods.txt`、`gui-methods.txt`、`ammo-manager.txt`、`ammo-evidence.py`。这是独立任务弹药 HUD、且 `_BulletSliderView` 是其唯一专用 View，可由静态代码及 TDB 确认；实际资源中的所有父子连接仍需 GUI 资源树或真机画面验收，本轮没有设备控件树或真机验收。

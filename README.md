@@ -12,9 +12,8 @@ console it talks to (files, threads, input, audio, and the NVN graphics API on t
 
 The Citrus curve table used for save conversion is documented in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-This started as [IamWilmar's port](https://github.com/IamWilmar/mhrise-recomp) for the Retroid Pocket 5 and Flip 2
-(Snapdragon 865). This fork takes it to phones in general: other Adrenos, Mali, Xclipse and PowerVR, stock drivers
-and custom ones, high end and low end.
+The port supports phones with Adreno, Mali, Xclipse and PowerVR GPUs, stock drivers and custom ones,
+high end and low end.
 
 ## Status
 
@@ -70,8 +69,8 @@ about the app itself are always welcome in the issues; just please don't share o
 
 ## Install and first run
 
-1. Download `mhriseport-vX.Y.Z.apk` from the [latest release](https://github.com/klark231/mhrise-recomp/releases/latest) (or build
-   it yourself, below) and install it on the device.
+1. Install an APK from this repository's [Releases](https://github.com/MHRelink/MHRise-Relink/releases) when one is published,
+   or build it yourself as described below.
 2. Copy your extracted game folders to the device, anywhere you like (for example one folder `MHRise` with the ExeFS
    and RomFS folders inside).
 3. Open the app, grant *All files access*, browse to that profile's folder with the touch screen or the d-pad and choose
@@ -346,21 +345,6 @@ which isn't the same on each, so a converted save is rebuilt rather than copied:
 layout (this port's own save going to the Switch, the last Steam save imported going to Steam) and the converted one
 gives every value both have. Have a save of your own on the target side for the best result.
 
-## Credits
-
-The port itself is [IamWilmar](https://github.com/IamWilmar)'s work; this fork builds on it. If you'd like to thank
-him, he has a Ko-fi at [ko-fi.com/iamwilmar](https://ko-fi.com/iamwilmar).
-
-The Lua scripting for mods, PC mod import (resource and Lua mods, zip, rar and 7z), the Chinese menus, and the fixes
-for blood splashes turning into big patches and some collision particles drawn hugely magnified come from
-[yun-wulian](https://github.com/yun-wulian)'s fork, [yun-wulian/mhrise-recomp](https://github.com/yun-wulian/mhrise-recomp)
-(its commits up to 2026-11-22, merged with their history). Their NVN/Vulkan resource work behind those fixes came
-with it.
-
-Textures as ASTC converts BC2/BC3 blocks whose alpha is a single value straight to ASTC, without the encoder, after the
-same idea in GameNative's Mesa wrapper (MIT), and encodes the other big ones on the GPU as they load, as that wrapper's
-upload path does (`shaders/astc_encode.comp`, written for this project from the ASTC specification).
-
 ## License
 
 GPL-3.0-or-later (see [LICENSE](LICENSE)), because it builds on Eden's shader recompiler (GPL-3.0-or-later). Third-party
@@ -378,11 +362,11 @@ CPU y este proyecto reimplementa el SDK de la consola y la API gráfica NVN sobr
   extraen. La app solo lee esas carpetas y te dice qué falta si algo no está. Este repositorio no distribuye ejecutables
   del juego, volcados ExeFS/RomFS, paquetes ROM, claves de descifrado de Switch ni partidas guardadas. La tabla de curvas
   Citrus usada para convertir partidas está documentada en [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-- Descarga la APK de [Releases](https://github.com/klark231/mhrise-recomp/releases/latest) e instálala. Copia esas carpetas al
+- Descarga la APK de [Releases](https://github.com/MHRelink/MHRise-Relink/releases), cuando esté publicada, o compílala. Copia esas carpetas al
   dispositivo, abre la app, dale el permiso de archivos, elige la carpeta y pulsa *Iniciar juego*.
   Las partidas y la caché de shaders se guardan en esa misma carpeta.
 - Funciona en móviles en general: Adreno (driver de Qualcomm o Turnip), Mali (driver de ARM o PanVK), Xclipse y
-  PowerVR. Empezó como el port de IamWilmar para la Retroid Pocket 5 y la Flip 2.
+  PowerVR.
 - Los mandos se leen por posición, por USB o Bluetooth, y hay controles táctiles con editor. Deslizando un dedo desde el borde derecho de
   la pantalla sale un panel de ajustes, con el interruptor del contador de FPS y el de volver a elegir la
   carpeta. Con la carpeta ya elegida, la app abre el juego directamente.
@@ -411,8 +395,7 @@ depends on which REFramework calls it uses: the common ones (hooks on the game's
 on-frame windows and ImGui) are there, not all of them. Settings → **Mods & cheats** → **MOD UI** opens the scripts'
 own windows, and so do **L3 + R3** on a controller (REFramework's own shortcut; Mods & cheats → MOD UI controller
 hotkey sets another, up to three buttons) and the **MOD** touch control, which shows up with scripts installed (Edit
-layout moves it, changes its look or hides it like any other control); Debug → **Lua / TDB** shows what the scripts did at start-up. This is
-[yun-wulian](https://github.com/yun-wulian)'s work (see Credits).
+layout moves it, changes its look or hides it like any other control); Debug → **Lua / TDB** shows what the scripts did at start-up.
 
 This is an Android compatibility implementation of selected Lua APIs. It does not embed the Windows
 `dinput8.dll` or claim the complete upstream plugin API. The December 7, 2026 update was checked against

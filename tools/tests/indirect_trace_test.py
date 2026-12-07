@@ -39,7 +39,7 @@ def main():
     assert finish.index("vkQueueSubmit(") < finish.index("traced_indirect_submit_failed_ = true")
     failure_hook = function(finish, "    if (r != VK_SUCCESS)")
 
-    output = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("D:/Temp/Codex/rise-indirect-trace-test")
+    output = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "build/test-output/rise-indirect-trace-test"
     output.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix="run-", dir=output))
     harness = r'''

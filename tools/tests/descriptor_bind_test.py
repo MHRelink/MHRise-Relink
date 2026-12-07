@@ -122,7 +122,7 @@ int main() {
                .replace("@RESET@", production[reset_start:reset_end])
                .replace("@BIND@", production[bind_start:bind_end])
                .replace("@COUNT_BIND@", production[count_bind_start:count_bind_end]))
-    output = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("D:/Temp/Codex/rise-descriptor-bind-test")
+    output = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "build/test-output/rise-descriptor-bind-test"
     output.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix="run-", dir=output))
     source = run / "descriptor_bind_test.cpp"

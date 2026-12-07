@@ -3744,17 +3744,19 @@ bool Executor::run(const std::vector<const CommandList*>& lists) {
     const uint64_t draws0 = draws_, dispatches0 = dispatches_;
     // CPU de este hilo y cambios de contexto: si el envío dura mucho más que su CPU, estuvo esperando (cerrojos, el
     // kernel) o le quitaron el núcleo (involuntarios: otros hilos en los núcleos grandes, p. ej. los de carga del juego).
+    log_state_ = NVN_FLAG("verbose_log");
     timespec cpu0{};
-    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu0);
     rusage ru0{};
-    getrusage(RUSAGE_THREAD, &ru0);
+    if (log_state_) {
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu0);
+        getrusage(RUSAGE_THREAD, &ru0);
+    }
     submit_index_++;
     // Interruptores, una vez por envío del juego. no_generations cambia la caché en el siguiente punto seguro
     // (entre draws o al terminar un envío de Vulkan).
     split_ = !NVN_FLAG("single_submit");
     gpu_stamps_ = !NVN_FLAG("ts_cpu");
     skip_compaction_gs_ = !NVN_FLAG("no_gs_skip");
-    log_state_ = NVN_FLAG("verbose_log");
     fast_depth_ = NVN_FLAG("fast_depth");
     prof_gpu_report();
     run_stamps_ = 0;
@@ -9568,7 +9570,8 @@ const Executor::Mirror* Executor::mirror(uint64_t address, uint64_t size, VkDevi
     if (m->checked == submit_index_) return m;
     // Revisión: las páginas que cambiaron (todas la primera vez), en tramos seguidos, por el staging. Vigilado, lo
     // dicen las escrituras que saltaron (y las páginas quedan cerradas antes de copiarlas); si no, el hash.
-    std::vector<std::pair<size_t, size_t>> byte_runs;  // (offset, bytes)
+    static std::vector<std::pair<size_t, size_t>> byte_runs;  // (offset, bytes), reused under g_mutex
+    byte_runs.clear();
     std::optional<LoadTimer> check_timer;
     check_timer.emplace(*this, kLdMirrorCheck);
     if (m->watched) {
@@ -9628,7 +9631,8 @@ const Executor::Mirror* Executor::mirror(uint64_t address, uint64_t size, VkDevi
     }
     std::optional<LoadTimer> copy_timer;
     if (copy_bytes) copy_timer.emplace(*this, kLdMirrorCopy, copy_bytes);
-    std::vector<std::pair<Staging::Alloc, VkBufferCopy>> copies;
+    static std::vector<std::pair<Staging::Alloc, VkBufferCopy>> copies;
+    copies.clear();
     for (auto [run_at, run_len] : byte_runs)
         for (uint64_t at = run_at, end = run_at + run_len; at < end;) {
             const uint64_t len = std::min<uint64_t>(end - at, kStagingChunk - 256);

@@ -407,7 +407,7 @@ int main() {
 }
 '''
     harness = harness.replace("@CONSTANTS@", constants).replace("@METHODS@", methods)
-    output = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("D:/Temp/Codex/rise-mixed-vertex-test")
+    output = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "build/test-output/rise-mixed-vertex-test"
     output.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix="run-", dir=output))
     source = run / "mixed_vertex_stream_test.cpp"

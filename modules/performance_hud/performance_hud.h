@@ -27,16 +27,20 @@ template<class Values> Settings settings(const Values& values) {
 }
 
 struct Image {
+    struct Part { int sx, sy, sw, sh, dx, dy; };
     int x = 0, y = 0, width = 0, height = 0;
     std::vector<uint32_t> pixels;
+    std::vector<Part> parts;
 };
 
 // Reuses the original glyph raster and metric text; only this module owns its presentation.
-inline Image arrange(const uint32_t* source, int stride, int width, int height, bool stats,
+inline void arrange(Image& out, const uint32_t* source, int stride, int width, int height, bool stats,
                      bool bgra, Settings options, int screen_width, int screen_height) {
-    Image out;
+    out.x = out.y = out.width = out.height = 0;
+    out.pixels.clear();
+    out.parts.clear();
     if (!source || width <= 0 || height <= 0 || stride < width || screen_width <= 16 || screen_height <= 16)
-        return out;
+        return;
     options.position = std::clamp(options.position, 0, 5);
     options.size = std::clamp(options.size, 0, 2);
     options.opacity = std::clamp(options.opacity, 0, 100);
@@ -52,13 +56,11 @@ inline Image arrange(const uint32_t* source, int stride, int width, int height, 
         if (bgra) pixel = (pixel & 0xff00ff00u) | ((pixel & 0xffu) << 16) | ((pixel >> 16) & 0xffu);
         return pixel;
     };
-    struct Part { int sx, sy, sw, sh, dx, dy; };
-    std::vector<Part> parts;
     if (stats && options.horizontal) {
         const int pad = 4 * scale, line = 10 * scale;
         int x = pad, y = pad, right = 0;
         const int count = (height - 10) / 20;
-        if (count <= 0) return out;
+        if (count <= 0) return;
         for (int row = 0; row < count; ++row) {
             const int sy = 8 + row * 20;
             int last = 8;
@@ -67,7 +69,7 @@ inline Image arrange(const uint32_t* source, int stride, int width, int height, 
                     if (!is_background(source[yy * stride + xx])) last = std::max(last, xx + 1);
             const int sw = std::max(2, last - 8), span = (sw * scale + 1) / 2;
             if (x > pad && x + span + pad > screen_width - 16) x = pad, y += line;
-            parts.push_back({8, sy, sw, std::min(14, height - sy), x, y});
+            out.parts.push_back({8, sy, sw, std::min(14, height - sy), x, y});
             right = std::max(right, x + span + pad);
             x += span + 8 * scale;
         }
@@ -76,11 +78,14 @@ inline Image arrange(const uint32_t* source, int stride, int width, int height, 
     } else {
         out.width = std::min(width * scale / base, screen_width - 16);
         out.height = std::min(height * scale / base, screen_height - 16);
-        parts.push_back({0, 0, width, height, 0, 0});
+        out.parts.push_back({0, 0, width, height, 0, 0});
     }
-    if (out.width <= 0 || out.height <= 0) return {};
+    if (out.width <= 0 || out.height <= 0) {
+        out.width = out.height = 0;
+        return;
+    }
     out.pixels.assign(size_t(out.width) * out.height, pixel_color(backdrop));
-    for (const Part& part : parts) {
+    for (const Image::Part& part : out.parts) {
         const int pw = (part.sw * scale + base - 1) / base;
         const int ph = (part.sh * scale + base - 1) / base;
         for (int y = 0; y < ph && y + part.dy < out.height; ++y)
@@ -92,7 +97,6 @@ inline Image arrange(const uint32_t* source, int stride, int width, int height, 
     const int column = options.position % 3;
     out.x = column == 0 ? 8 : column == 1 ? (screen_width - out.width) / 2 : screen_width - 8 - out.width;
     out.y = options.position < 3 ? 8 : screen_height - 8 - out.height;
-    return out;
 }
 
 #if defined(VK_VERSION_1_0)

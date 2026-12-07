@@ -324,7 +324,7 @@ public final class WheelBranchHoldTest {
     for key, value in {"DECLARATIONS": declarations, "SIZES": sizes, "WHEEL_CONTROLS": wheel_controls,
                        "SCRATCH": scratch, "METHODS": methods}.items():
         harness = harness.replace("@" + key + "@", value)
-    output = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("D:/Temp/Codex/mhrise-wheel-141-20261204/branch-hold-test")
+    output = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "build/test-output/mhrise-wheel-141-20261204/branch-hold-test"
     output.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix="run-", dir=output))
     source = run / "WheelBranchHoldTest.java"

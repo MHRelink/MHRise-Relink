@@ -125,7 +125,7 @@ int main() {
                .replace("@GRAPHICS@", production[graphics_start:graphics_end]))
     for name, call in calls.items():
         harness = harness.replace(f"@{name}@", call)
-    output = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("D:/Temp/Codex/rise-compute-pipeline-bind-test")
+    output = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "build/test-output/rise-compute-pipeline-bind-test"
     output.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix="run-", dir=output))
     source = run / "compute_pipeline_bind_test.cpp"

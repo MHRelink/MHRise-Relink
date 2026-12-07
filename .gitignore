@@ -85,3 +85,10 @@ out-*/
 /game_folder.txt
 *.log
 *.dmp
+
+# Local assistant preferences, scratch scripts and private diagnostic reports
+/AGENTS.md
+/TempCodex*.py
+/docs/initializing-fix-dll-analysis.md
+/docs/performance-report*.md
+/e-Relink*

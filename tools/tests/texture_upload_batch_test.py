@@ -132,7 +132,7 @@ int main() {
 }
 '''
     harness = harness.replace("@CURRENT@", current).replace("@LEGACY@", legacy)
-    output = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("D:/Temp/Codex/rise-texture-upload-batch-test")
+    output = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "build/test-output/rise-texture-upload-batch-test"
     output.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix="run-", dir=output))
     source = run / "texture_upload_batch_test.cpp"

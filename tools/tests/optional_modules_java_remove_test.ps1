@@ -1,15 +1,19 @@
 param(
-    [string]$Out = 'D:/Temp/Codex/mhrise-optional-20261204/java-no-modules',
+    [string]$Out = '',
     [string]$Jdk = $env:JAVA_HOME,
-    [string]$AndroidJar = 'C:/Users/a9726/AppData/Local/Android/Sdk/platforms/android-33/android.jar',
+    [string]$AndroidJar = '',
     [string]$ArchiveJar = ''
 )
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
+if (-not $Out) { $Out = Join-Path $root 'build/test-output/mhrise-optional-20261204/java-no-modules' }
 $Out = [IO.Path]::GetFullPath($Out)
-if ([IO.Path]::GetPathRoot($Out) -ne 'D:\') { throw 'Test output must stay on D:.' }
 if (-not $ArchiveJar) { $ArchiveJar = Join-Path $root 'build/apk/mod-archive.jar' }
 if (-not $Jdk) { throw 'Set JAVA_HOME or pass -Jdk.' }
+if (-not $AndroidJar) {
+    if (-not $env:ANDROID_SDK_ROOT) { throw 'Set ANDROID_SDK_ROOT or pass -AndroidJar.' }
+    $AndroidJar = Join-Path $env:ANDROID_SDK_ROOT 'platforms/android-33/android.jar'
+}
 $javac = Join-Path $Jdk 'bin/javac.exe'
 $java = Join-Path $Jdk 'bin/java.exe'
 foreach ($path in @($javac, $java, $AndroidJar, $ArchiveJar)) {
@@ -75,27 +79,27 @@ try {
         $watch.Stop()
         $record = [ordered]@{ name = $scenario.name; excluded = @($scenario.excluded); sources = $sources.Count; compileExit = $exitCode; seconds = [Math]::Round($watch.Elapsed.TotalSeconds, 2); directory = $caseOut }
         if ($exitCode -eq 0) {
-            & $java -cp ($classes + ';' + $classpath) 'io.github.iamwilmar.mhriseport.RiseHudEditorTest' *> (Join-Path $caseOut 'hud-editor.log')
+            & $java "-Djava.io.tmpdir=$run" -cp ($classes + ';' + $classpath) 'io.github.iamwilmar.mhriseport.RiseHudEditorTest' *> (Join-Path $caseOut 'hud-editor.log')
             $record.hudExit = $LASTEXITCODE
         }
         if ($exitCode -eq 0 -and $scenario.name -eq 'baseline') {
-            & $java -cp ($classes + ';' + $classpath) 'io.github.iamwilmar.mhriseport.PowerHudCalculationTest' *> (Join-Path $caseOut 'power-hud.log')
+            & $java "-Djava.io.tmpdir=$run" -cp ($classes + ';' + $classpath) 'io.github.iamwilmar.mhriseport.PowerHudCalculationTest' *> (Join-Path $caseOut 'power-hud.log')
             $record.powerHudExit = $LASTEXITCODE
         }
         if ($exitCode -eq 0 -and $scenario.name -eq 'without-all') {
-            & $java -cp ($classes + ';' + $classpath) 'io.github.iamwilmar.mhriseport.RiseOptionalModulesAbsentTest' *> (Join-Path $caseOut 'bridge.log')
+            & $java "-Djava.io.tmpdir=$run" -cp ($classes + ';' + $classpath) 'io.github.iamwilmar.mhriseport.RiseOptionalModulesAbsentTest' *> (Join-Path $caseOut 'bridge.log')
             $record.bridgeExit = $LASTEXITCODE
         }
         if ($exitCode -eq 0) {
-            & $java -cp ($classes + ';' + $classpath) 'io.github.iamwilmar.mhriseport.OptionalConversionModulesTest' *> (Join-Path $caseOut 'conversion-modules.log')
+            & $java "-Djava.io.tmpdir=$run" -cp ($classes + ';' + $classpath) 'io.github.iamwilmar.mhriseport.OptionalConversionModulesTest' *> (Join-Path $caseOut 'conversion-modules.log')
             $record.conversionModulesExit = $LASTEXITCODE
         }
         if ($exitCode -eq 0 -and $scenario.name -in @('without-action_bars', 'without-all')) {
-            & $java -cp ($classes + ';' + $classpath) 'io.github.iamwilmar.mhriseport.ControlsActionBarsTest' '--without-action-bars' *> (Join-Path $caseOut 'action-bars.log')
+            & $java "-Djava.io.tmpdir=$run" -cp ($classes + ';' + $classpath) 'io.github.iamwilmar.mhriseport.ControlsActionBarsTest' '--without-action-bars' *> (Join-Path $caseOut 'action-bars.log')
             $record.actionBarsExit = $LASTEXITCODE
         }
         if ($exitCode -eq 0 -and $sceneFallback) {
-            & $java -cp ($classes + ';' + $classpath) 'io.github.iamwilmar.mhriseport.RiseSceneLayoutSnapshotTest' *> (Join-Path $caseOut 'scene-layout.log')
+            & $java "-Djava.io.tmpdir=$run" -cp ($classes + ';' + $classpath) 'io.github.iamwilmar.mhriseport.RiseSceneLayoutSnapshotTest' *> (Join-Path $caseOut 'scene-layout.log')
             $record.sceneLayoutExit = $LASTEXITCODE
         }
         $results += [pscustomobject]$record

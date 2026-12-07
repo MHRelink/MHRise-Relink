@@ -222,7 +222,7 @@ int main() {
     harness = (harness.replace("@HASHER@", function(cache, "void Hasher::bytes("))
                .replace("@STATE_AND_PRINT@", program[start:end])
                .replace("@CAPTURE@", function(program, "void nvn::dump_frame_shader(")))
-    output = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("D:/Temp/Codex/rise-frame-shader-dump-test")
+    output = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "build/test-output/rise-frame-shader-dump-test"
     output.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix="run-", dir=output))
     source = run / "frame_shader_dump_test.cpp"

@@ -245,7 +245,9 @@ bool record(std::shared_ptr<void>& lifetime, VkCommandBuffer cmd, VkImage image,
     }
     if (options.position == 0 && options.size == 1 && !options.horizontal && options.opacity == 100)
         return false;  // The default keeps the existing inexpensive transfer-only overlay.
-    const Image overlay = arrange(source, stride, width, height, stats, bgra, options, extent.width, extent.height);
+    // Real and generated frames both arrive under window.cpp's presentation mutex.
+    static Image overlay;
+    arrange(overlay, source, stride, width, height, stats, bgra, options, extent.width, extent.height);
     if (overlay.pixels.empty()) return false;
     static std::unordered_map<int, std::shared_ptr<Pipeline>> pipelines;
     static std::unordered_map<int, bool> unavailable;

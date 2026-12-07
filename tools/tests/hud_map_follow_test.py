@@ -11,12 +11,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def main():
-    output = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(
-        "D:/Temp/Codex/rise-hud-map-follow")
-    library = Path(sys.argv[2]) if len(sys.argv) > 2 else Path(
-        "D:/Temp/Codex/hud-map-fix-tests/lua-host.lib")
-    if os.name == "nt" and output.resolve().drive.upper() != "D:":
-        raise SystemExit("Test output must stay on D:.")
+    output = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "build/test-output/rise-hud-map-follow"
+    library = Path(sys.argv[2]) if len(sys.argv) > 2 else ROOT / "build/test-output/rise-touch-modules/lua-host.lib"
     lua = next((ROOT / "build" / build / "_deps/lua54-src/src"
                 for build in ("android-release-Ninja", "android-release")
                 if (ROOT / "build" / build / "_deps/lua54-src/src/lua.hpp").is_file()), None)

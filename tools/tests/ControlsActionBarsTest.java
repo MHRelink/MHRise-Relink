@@ -59,7 +59,7 @@ public final class ControlsActionBarsTest {
             field.setAccessible(true);
             String name = field.getName();
             if (name.equals("prefs")) { field.set(cfg, preferences(values)); continue; }
-            if (name.equals("images")) { field.set(cfg, new java.io.File("D:/Temp/Codex/action-bars-test-images")); continue; }
+            if (name.equals("images")) { field.set(cfg, new java.io.File(System.getProperty("java.io.tmpdir"), "action-bars-test-images")); continue; }
             if (!field.getType().isArray()) continue;
             Object value;
             switch (name) {

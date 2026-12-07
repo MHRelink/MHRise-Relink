@@ -23,7 +23,7 @@ public final class RiseWheelIconsLifecycleTest {
         for (int branch = 0; branch < Controls.WHEEL_BUTTONS; branch++)
             if (!filename.invoke(null, 2, branch).equals("ZL_" + branch + ".png"))
                 throw new AssertionError("ZR wheel must retain its previous third-slot picture keys");
-        Path root = Path.of("D:/Temp/Codex");
+        Path root = Path.of(System.getProperty("java.io.tmpdir"));
         Files.createDirectories(root);
         Path directory = Files.createTempDirectory(root, "wheel-icons-test-");
         Path picture = directory.resolve("A_0.png");

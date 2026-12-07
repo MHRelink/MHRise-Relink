@@ -170,7 +170,7 @@ int main(int argc, char** argv) {
 }
 '''
     harness = harness.replace("@HEADER@", header).replace("@HELPERS@", helpers).replace("@LOAD@", load)
-    output = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("D:/Temp/Codex/rise-driver-pipeline-cache-test")
+    output = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "build/test-output/rise-driver-pipeline-cache-test"
     output.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix="run-", dir=output))
     source = run / "driver_pipeline_cache_test.cpp"

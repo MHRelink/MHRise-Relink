@@ -180,7 +180,7 @@ public final class WirebugTouchRoutingTest {
     java_bin = Path(os.environ['JAVA_HOME']) / 'bin'
     subprocess.run([str(java_bin / 'javac.exe'), '-encoding', 'UTF-8', '-cp', classpath,
                     '-d', str(output), str(source)], check=True)
-    subprocess.run([str(java_bin / 'java.exe'), '-cp', classpath,
+    subprocess.run([str(java_bin / 'java.exe'), f'-Djava.io.tmpdir={output.resolve()}', '-cp', classpath,
                     'io.github.iamwilmar.mhriseport.WirebugTouchRoutingTest'], check=True)
 
 

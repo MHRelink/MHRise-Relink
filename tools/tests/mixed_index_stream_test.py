@@ -230,7 +230,7 @@ int main() {
     std::cout << "Production mixed index window/overlay/cache/mirror routing checks passed.\n";
 }
 '''.replace("@ROUTING@", routing)
-    output = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("D:/Temp/Codex/rise-mixed-index-test")
+    output = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "build/test-output/rise-mixed-index-test"
     output.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix="run-", dir=output))
     source = run / "mixed_index_stream_test.cpp"

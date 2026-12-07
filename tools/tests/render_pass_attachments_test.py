@@ -166,7 +166,7 @@ int main() {
     harness = (harness.replace("@KEY_OF@", production[key_of_start:key_of_end])
                .replace("@CURRENT@", current).replace("@LEGACY@", legacy)
                .replace("@READER@", production[reader_start:reader_end]))
-    output = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("D:/Temp/Codex/rise-render-pass-attachments-test")
+    output = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "build/test-output/rise-render-pass-attachments-test"
     output.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix="run-", dir=output))
     source = run / "render_pass_attachments_test.cpp"

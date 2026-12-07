@@ -85,7 +85,7 @@ public final class OptionalConversionModulesTest {
     }
 
     private static void verifyPcModEndToEnd() throws Exception {
-        File temp = new File("D:/Temp/Codex");
+        File temp = new File(System.getProperty("java.io.tmpdir"));
         Files.createDirectories(temp.toPath());
         File root = Files.createTempDirectory(temp.toPath(), "pc-mod-conversion-e2e-").toFile();
         try {

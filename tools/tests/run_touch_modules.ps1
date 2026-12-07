@@ -1,10 +1,11 @@
 param(
-    [string]$Out = 'D:/Temp/Codex/rise-touch-modules',
+    [string]$Out = '',
     [string]$Jdk = $env:JAVA_HOME,
     [string]$Sdk = $env:ANDROID_SDK_ROOT
 )
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
+if (-not $Out) { $Out = Join-Path $root 'build/test-output/rise-touch-modules' }
 $Out = [IO.Path]::GetFullPath($Out)
 if (-not $Jdk -or -not $Sdk) { throw 'Set JAVA_HOME and ANDROID_SDK_ROOT first.' }
 $env:TEMP = $Out
@@ -44,7 +45,7 @@ try {
     & "$Jdk/bin/javac.exe" -encoding UTF-8 -cp "$jar;$archiveJar" -d "$Out/java" @classes @testSources
     Check 'Java compile'
     foreach ($test in $tests) {
-        & "$Jdk/bin/java.exe" -cp "$Out/java;$jar;$archiveJar" "io.github.iamwilmar.mhriseport.$test"
+        & "$Jdk/bin/java.exe" "-Djava.io.tmpdir=$Out" -cp "$Out/java;$jar;$archiveJar" "io.github.iamwilmar.mhriseport.$test"
         Check $test
     }
     if (Test-Path -LiteralPath "$root/modules/wirebug_mode/tests/touch_routing_test.py") {

@@ -199,7 +199,7 @@ int main() {
     }
     for key, value in replacements.items():
         harness = harness.replace("@" + key + "@", value)
-    output = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("D:/Temp/Codex/rise-tessellation-test")
+    output = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "build/test-output/rise-tessellation-test"
     output.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix="run-", dir=output))
     source = run / "tessellation_mode_test.cpp"

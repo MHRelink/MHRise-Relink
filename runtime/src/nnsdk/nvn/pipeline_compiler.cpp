@@ -166,31 +166,34 @@ VkResult make_graphics_pipeline(const PipelineKey& key, const VkShaderModule* mo
                                 VkPipelineLayout layout, VkRenderPass rp, VkPipelineCache cache, VkPipeline& p,
                                 PFN_vkCreateGraphicsPipelines create) {
     p = VK_NULL_HANDLE;
-    std::vector<VkPipelineShaderStageCreateInfo> stages;
+    if (key.color_count > 8) return VK_ERROR_INITIALIZATION_FAILED;
+    VkPipelineShaderStageCreateInfo stages[kStages];
+    uint32_t stage_count = 0;
     for (int s = 0; s < kStages; s++) {
         if (!modules[s] || s == static_cast<int>(Stage::Compute)) continue;
         VkPipelineShaderStageCreateInfo si{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
         si.stage = vk_stage(static_cast<Stage>(s));
         si.module = modules[s];
         si.pName = "main";
-        stages.push_back(si);
+        stages[stage_count++] = si;
     }
 
     // Atributos: cada genérico usado por el vertex shader en su location; un binding por atributo
     // (cada uno con su propio buffer en el staging, ver draw()).
-    std::vector<VkVertexInputAttributeDescription> attrs;
-    std::vector<VkVertexInputBindingDescription> binds;
+    VkVertexInputAttributeDescription attrs[16];
+    VkVertexInputBindingDescription binds[16];
+    uint32_t attrib_count = 0;
     const uint32_t static_locations = vk()->vertex_input_dynamic_state ? 0 : 16;
     for (uint32_t k = 0; k < static_locations; k++) {
         if (!(vs_inputs & (1ull << k))) continue;
-        attrs.push_back({k, k, vertex_format(key.attribs[k].format), 0});
-        binds.push_back({k, key.strides[k], key.divisors[k] ? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX});
+        attrs[attrib_count] = {k, k, vertex_format(key.attribs[k].format), 0};
+        binds[attrib_count++] = {k, key.strides[k], key.divisors[k] ? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX};
     }
     VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-    vi.vertexBindingDescriptionCount = static_cast<uint32_t>(binds.size());
-    vi.pVertexBindingDescriptions = binds.data();
-    vi.vertexAttributeDescriptionCount = static_cast<uint32_t>(attrs.size());
-    vi.pVertexAttributeDescriptions = attrs.data();
+    vi.vertexBindingDescriptionCount = attrib_count;
+    vi.pVertexBindingDescriptions = binds;
+    vi.vertexAttributeDescriptionCount = attrib_count;
+    vi.pVertexAttributeDescriptions = attrs;
 
     const int primitive = static_cast<int>(key.topology);
     VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
@@ -222,7 +225,7 @@ VkResult make_graphics_pipeline(const PipelineKey& key, const VkShaderModule* mo
                 vk_compare_op(z.front_func), 0xFF, 0xFF, 0};
     ds.back = {vk_stencil_op(z.back_fail), vk_stencil_op(z.back_zpass), vk_stencil_op(z.back_zfail),
                vk_compare_op(z.back_func), 0xFF, 0xFF, 0};
-    std::vector<VkPipelineColorBlendAttachmentState> blends(key.color_count);
+    VkPipelineColorBlendAttachmentState blends[8];
     for (uint32_t k = 0; k < key.color_count; k++) {
         const BlendState& b = key.blend[k];
         VkPipelineColorBlendAttachmentState& a = blends[k];
@@ -237,8 +240,8 @@ VkResult make_graphics_pipeline(const PipelineKey& key, const VkShaderModule* mo
     }
     VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     cb.attachmentCount = key.color_count;
-    cb.pAttachments = blends.data();
-    VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK,
+    cb.pAttachments = blends;
+    VkDynamicState dynamic[15] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK,
                             VK_DYNAMIC_STATE_STENCIL_WRITE_MASK, VK_DYNAMIC_STATE_STENCIL_REFERENCE,
                             VK_DYNAMIC_STATE_BLEND_CONSTANTS, VK_DYNAMIC_STATE_DEPTH_BIAS,
                             // extended dynamic state (only counted with it on)
@@ -249,14 +252,14 @@ VkResult make_graphics_pipeline(const PipelineKey& key, const VkShaderModule* mo
     VkPipelineDynamicStateCreateInfo dy{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
     // (all seven base ones: with 6, depth bias wasn't dynamic and vkCmdSetDepthBias did nothing, so the pipeline's own 0
     // was used: every offset the game asked for, on shadows and decals, was lost)
-    std::vector<VkDynamicState> dynamic(dyn, dyn + (vk()->extended_dynamic_state ? std::size(dyn) : 7));
-    if (vk()->vertex_input_dynamic_state) dynamic.push_back(VK_DYNAMIC_STATE_VERTEX_INPUT_EXT);
-    dy.dynamicStateCount = static_cast<uint32_t>(dynamic.size());
-    dy.pDynamicStates = dynamic.data();
+    uint32_t dynamic_count = vk()->extended_dynamic_state ? 14 : 7;
+    if (vk()->vertex_input_dynamic_state) dynamic[dynamic_count++] = VK_DYNAMIC_STATE_VERTEX_INPUT_EXT;
+    dy.dynamicStateCount = dynamic_count;
+    dy.pDynamicStates = dynamic;
 
     VkGraphicsPipelineCreateInfo pi{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-    pi.stageCount = static_cast<uint32_t>(stages.size());
-    pi.pStages = stages.data();
+    pi.stageCount = stage_count;
+    pi.pStages = stages;
     pi.pVertexInputState = &vi;
     pi.pInputAssemblyState = &ia;
     pi.pViewportState = &vp;

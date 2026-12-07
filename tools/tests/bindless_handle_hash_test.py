@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 root = Path(__file__).resolve().parents[2]
-out = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(r"D:/Temp/Codex/mhrise-bindless-handle-hash-test")
+out = Path(sys.argv[1]) if len(sys.argv) > 1 else root / "build/test-output/mhrise-bindless-handle-hash-test"
 out.mkdir(parents=True, exist_ok=True)
 source = (root / "runtime/src/nnsdk/nvn/executor.cpp").read_text(encoding="utf-8")
 def function(prefix):

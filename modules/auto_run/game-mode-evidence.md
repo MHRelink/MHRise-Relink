@@ -14,7 +14,7 @@
 
 ## 真实 JP 16.0.2 静态证据
 
-输入文件为 `D:/Temp/Codex/rise-jp-1602-static/main.elf`，SHA-256：
+输入文件为私有本地原始输入 `main.elf`（不随仓库分发），SHA-256：
 
 ```text
 bb1fca831e6d26a74c4d214d06a89c70a2e5ad5b602eb57c63f1f1bc92818c63
@@ -51,7 +51,7 @@ TDB71 类型 `snow.player.PlayerInput` 的原生注册描述位于 `0xd556920`�
 
 ## 可复核记录与验证范围
 
-D 盘证据目录：`D:/Temp/Codex/mhrise-shared-run-20261204-142107/`。
+下列静态核验脚本与原始输出为私有本地附件，不随仓库分发；`tests/run_mode_test.lua` 位于本模块目录。
 
 - `run-mode-evidence.py`：只读解析 ELF、TDB71、原生注册表和重定位并做限定范围反汇编。
 - `run-mode-evidence.txt`：游戏 getter 和选项读取的原始字节、地址、反汇编。
