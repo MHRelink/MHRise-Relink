@@ -1306,10 +1306,11 @@ private:
     VkDescriptorSet bindless_set(const ProgramStage* const* stages, VkDescriptorSetLayout known = VK_NULL_HANDLE,
                                  const cmd::SetRenderTargets* attachments = nullptr);
     Texture* sample_source(Texture& source, const TextureViewDesc& v, ViewUse use, const cmd::SetRenderTargets& attachments);
-    Texture* snapshot_texture(Texture& source);
+    Texture* snapshot_texture(Texture& source, const VkImageSubresourceRange& range);
     struct FeedbackCopy {
         Texture texture;
         uint64_t version = 0;
+        std::vector<uint8_t> copied;
     };
     std::unordered_map<Texture*, FeedbackCopy> feedback_copies_;
     // Muestreo: subir la textura si cambió (lo del bucle de texturas del draw), su vista con el tipo que declara el shader
@@ -6144,17 +6145,28 @@ void Executor::copy_texture(const cmd::CopyTexture& c) {
     if (!c.src || !c.dst) return;
     if (c.src == c.dst && c.src_region == c.dst_region && transfer_level(c.src_view) == transfer_level(c.dst_view) &&
         transfer_base_layer(c.src_view) == transfer_base_layer(c.dst_view)) return;
-    end_render_pass();
-    targets_changed_ = true;
     if (!ensure_image(*c.src, cmd_) || !ensure_image(*c.dst, cmd_)) return;
     TextureCopyPlan plan;
     if (!plan_texture_copy(c, plan) || (c.src == c.dst && plan.source == plan.destination)) return;
+    end_render_pass();
+    targets_changed_ = true;
     const auto sr = plan.source.range(plan.aspects), dr = plan.destination.range(plan.aspects);
     flush_clears(c.src, &sr);
     flush_clears(c.dst, &dr);
     if (!prepare_contents(*c.src, PriorContents::Preserve, true)) return;
     if (c.dst != c.src && !prepare_contents(*c.dst, plan.replaces_destination ? PriorContents::Replace : PriorContents::Preserve, true)) return;
-    Texture* src = c.src == c.dst && ranges_overlap(sr, dr) ? snapshot_texture(*c.src) : c.src.get();
+    bool overlap = c.src == c.dst && ranges_overlap(sr, dr);
+    if (overlap && plan.direct) {
+        const FormatInfo* format = format_info(c.src->desc.format);
+        if (format && format->block == 1) {
+            const auto& a = plan.source.box;
+            const auto& b = plan.destination.box;
+            overlap = int64_t{a.x} < int64_t{b.x} + b.width && int64_t{b.x} < int64_t{a.x} + a.width &&
+                      int64_t{a.y} < int64_t{b.y} + b.height && int64_t{b.y} < int64_t{a.y} + a.height &&
+                      int64_t{a.z} < int64_t{b.z} + b.depth && int64_t{b.z} < int64_t{a.z} + a.depth;
+        }
+    }
+    Texture* src = overlap ? snapshot_texture(*c.src, sr) : c.src.get();
     if (!src) return;
     if (c.dst->desc.target == kTargetCube || c.dst->desc.target == kTargetCubeArray)
         note_cube_write(*c.dst, c.dst_view, "copia", c.src, 0, frame_);
@@ -6705,23 +6717,54 @@ void Executor::publish_storage_writes(const std::vector<BoundImage>& bindings, c
 }
 
 // A sampled attachment must keep its pre-draw contents while the framebuffer is writable.
-// Copy the entire image so that the original sampler's mip, layer, aspect and swizzle remain valid.
+// Keep the full image allocation and coordinates, but copy only the subresources that the view can read.
 Texture* Executor::sample_source(Texture& source, const TextureViewDesc& v, ViewUse use, const cmd::SetRenderTargets& attachments) {
+    const auto range = view_range(source, v, use);
     auto overlaps = [&](Texture* target, const TextureViewDesc& av) {
-        return target == &source && ranges_overlap(view_range(source, v, use), view_range(source, av, ViewUse::Attachment));
+        return target == &source && ranges_overlap(range, view_range(source, av, ViewUse::Attachment));
     };
-    if (overlaps(attachments.depth, attachments.depth_view)) return snapshot_texture(source);
+    if (overlaps(attachments.depth, attachments.depth_view)) return snapshot_texture(source, range);
     for (int i = 0; i < attachments.count; ++i)
-        if (overlaps(attachments.colors[i], attachments.color_views[i])) return snapshot_texture(source);
+        if (overlaps(attachments.colors[i], attachments.color_views[i])) return snapshot_texture(source, range);
     return &source;
 }
 
-Texture* Executor::snapshot_texture(Texture& source) {
+Texture* Executor::snapshot_texture(Texture& source, const VkImageSubresourceRange& range) {
     if (!source.image) return nullptr;
     FeedbackCopy& copy = feedback_copies_[&source];
     Texture& dst = copy.texture;
-    if (dst.image && copy.version == source.content_version) return &dst;
-    flush_clears(&source); // the snapshot copies every mip and layer
+    const uint32_t levels = static_cast<uint32_t>(std::max(source.desc.levels, 1));
+    const size_t slots = size_t{levels} * source.layers;
+    if (copy.copied.size() != slots) copy.copied.assign(slots, 0);
+    const bool changed = copy.version != source.content_version;
+    std::vector<VkImageCopy> regions;
+    for (uint32_t mip = changed ? 0 : range.baseMipLevel; mip < (changed ? levels : range.baseMipLevel + range.levelCount); ++mip) {
+        const size_t base = size_t{mip} * source.layers;
+        const uint32_t end = changed ? source.layers : range.baseArrayLayer + range.layerCount;
+        auto needed = [&](uint32_t layer) {
+            const bool requested = mip >= range.baseMipLevel && mip - range.baseMipLevel < range.levelCount &&
+                                   layer >= range.baseArrayLayer && layer - range.baseArrayLayer < range.layerCount;
+            // A later descriptor can upload the source: refresh earlier snapshot views as well.
+            return changed ? requested || copy.copied[base + layer] : requested && !copy.copied[base + layer];
+        };
+        for (uint32_t layer = changed ? 0 : range.baseArrayLayer; layer < end;) {
+            if (!needed(layer)) { ++layer; continue; }
+            const uint32_t first = layer++;
+            while (layer < end && needed(layer)) ++layer;
+            // Keep depth/stencil together; coverage tracks whole mip/layer subresources.
+            for (const auto aspect : {VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT}) {
+                if (!(source.aspect & aspect)) continue;
+                VkImageCopy r{};
+                r.srcSubresource = r.dstSubresource = {static_cast<VkImageAspectFlags>(aspect), mip, first, layer - first};
+                r.extent = {static_cast<uint32_t>(std::max(source.desc.width >> mip, 1)),
+                            static_cast<uint32_t>(std::max(source.desc.height >> mip, 1)),
+                            source.desc.target == kTarget3D ? static_cast<uint32_t>(std::max(source.desc.depth >> mip, 1)) : 1u};
+                regions.push_back(r);
+            }
+        }
+    }
+    if (regions.empty()) return dst.image ? &dst : nullptr;
+    flush_clears(&source);
     end_render_pass();
     targets_changed_ = true;
     if (!dst.serial) {
@@ -6740,18 +6783,6 @@ Texture* Executor::snapshot_texture(Texture& source) {
     note_gpu_work();
     vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
                          1, &order, 0, nullptr, 0, nullptr);
-    std::vector<VkImageCopy> regions;
-    for (int mip = 0; mip < std::max(source.desc.levels, 1); ++mip) {
-        for (const auto aspect : {VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT}) {
-            if (!(source.aspect & aspect)) continue;
-            VkImageCopy r{};
-            r.srcSubresource = r.dstSubresource = {static_cast<VkImageAspectFlags>(aspect), static_cast<uint32_t>(mip), 0, source.layers};
-            r.extent = {static_cast<uint32_t>(std::max(source.desc.width >> mip, 1)),
-                        static_cast<uint32_t>(std::max(source.desc.height >> mip, 1)),
-                        source.desc.target == kTarget3D ? static_cast<uint32_t>(std::max(source.desc.depth >> mip, 1)) : 1u};
-            regions.push_back(r);
-        }
-    }
     vkCmdCopyImage(cmd_, source.image, VK_IMAGE_LAYOUT_GENERAL, dst.image, VK_IMAGE_LAYOUT_GENERAL,
                    static_cast<uint32_t>(regions.size()), regions.data());
     order.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -6759,6 +6790,8 @@ Texture* Executor::snapshot_texture(Texture& source) {
     vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0,
                          1, &order, 0, nullptr, 0, nullptr);
     copy.version = source.content_version;
+    for (uint32_t mip = range.baseMipLevel; mip < range.baseMipLevel + range.levelCount; ++mip)
+        std::fill_n(copy.copied.begin() + size_t{mip} * source.layers + range.baseArrayLayer, range.layerCount, uint8_t{1});
     return &dst;
 }
 
@@ -8085,6 +8118,7 @@ void Executor::draw(const cmd::Draw& in) {
         if (frame_ == trace_frame_) prof_disabled_draws_++;
         return;
     }
+    if (!in.indirect && !in.draw_count && (!in.count || !in.instances)) return;
     if (st_.pending_stages && !pending_shaders_ready()) {
         g_drop_stats.draws_skipped.fetch_add(1, std::memory_order_relaxed);
         return;
