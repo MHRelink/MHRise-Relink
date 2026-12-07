@@ -2,6 +2,7 @@
 #include "loader/application_lua.h"
 #include "loader/live_read.h"
 #include "loader/lua_values.h"
+#include "loader/rise_touch.h"
 #include <android/log.h>
 #include <array>
 #include <atomic>
@@ -92,16 +93,21 @@ void update(const Module &main, rise::Tdb &db, uintptr_t context, uintptr_t mana
     if (!started.load() && std::all_of(positions.begin(), positions.end(), [](const auto &p) { return !p.load(); })) return;
     using Clock = std::chrono::steady_clock;
     const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
-    if (now < next_check.load() && revision.load() == applied_revision.load()) return;
+    const bool follow_map = positions[0].load() &&
+        (rise_touch::state() & (rise_touch::HuntHud | rise_touch::Menu | rise_touch::ItemPouch | rise_touch::Loading)) == rise_touch::HuntHud;
+    if (!follow_map && now < next_check.load() && revision.load() == applied_revision.load()) return;
     std::unique_lock lock(mod_lua::lua_mutex(), std::try_to_lock);
     if (!lock.owns_lock()) return;
     struct Guard { bool &flag; Guard(bool &v) : flag(v) { flag = true; } ~Guard() { flag = false; } } entered(updating);
     const auto version = revision.load();
     std::array<uint64_t, part_count> requested{};
     for (int i = 0; i < part_count; ++i) requested[i] = positions[i].load();
-    if (now < next_check.load() && version == applied_revision.load()) return;
-    next_check.store(now + 250);
-    applied_revision.store(version);
+    const bool regular_update = now >= next_check.load() || version != applied_revision.load();
+    if (!regular_update && !(follow_map && runtime && runtime->active[0])) return;
+    if (regular_update) {
+        next_check.store(now + 250);
+        applied_revision.store(version);
+    }
     try {
         if (!runtime) runtime = std::make_unique<Runtime>(main, db, context, manager, base);
         started.store(true);
@@ -109,11 +115,13 @@ void update(const Module &main, rise::Tdb &db, uintptr_t context, uintptr_t mana
         r.frame.context = context; r.frame.manager = manager;
         auto *L = r.vm.get();
         for (int i = 0; i < part_count; ++i) {
+            if (!regular_update && i != 0) continue;
             if (!requested[i] && !r.active[i]) continue;
             const auto pair = std::bit_cast<std::array<float, 2>>(requested[i]);
             lua_rawgeti(L, LUA_REGISTRYINDEX, r.functions[i]);
             lua_pushnumber(L, pair[0]); lua_pushnumber(L, pair[1]);
             if (lua_pcall(L, 2, 1, 0)) {
+                if (i == 0) r.active[i] = false;
                 const char *text = lua_tostring(L, -1);
                 const std::string message = text ? text : "Non-string HUD layout error";
                 if (message != r.errors[i]) {

@@ -27,6 +27,15 @@ class HudEditViewportTest(unittest.TestCase):
         self.assertLess(clamp, publish.index("float dx ="))
         self.assertLess(clamp, publish.index("host.hudPosition(i, dx, dy)"))
 
+    def test_map_publishes_the_frame_center_when_hud_adjustment_is_available(self):
+        root = Path(__file__).resolve().parents[2]
+        touch = (root / "android/java/io/github/iamwilmar/mhriseport/TouchPad.java").read_text()
+        start = touch.index("private void publishHudLayout()")
+        publish = touch[start:touch.index("private float scale", start)]
+        self.assertIn("if (part == Ctl.HUD_MAP && !cfg.optional().hudAdjustmentAvailable()) continue;", publish)
+        self.assertIn("float dx = part == Ctl.HUD_MAP ? p[0] : p[0] - RiseHudEditor.homeX(part);", publish)
+        self.assertIn("float dy = part == Ctl.HUD_MAP ? p[1] : p[1] - RiseHudEditor.homeY(part);", publish)
+
 
 if __name__ == "__main__":
     unittest.main()

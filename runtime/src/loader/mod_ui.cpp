@@ -18,12 +18,17 @@
 #include <atomic>
 #include <cfloat>
 #include <backends/imgui_impl_opengl3.h>
+#include <misc/freetype/imgui_freetype.h>
 #include <chrono>
+#include <cctype>
 #include <cstdio>
+#include <cstdint>
+#include <exception>
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <jni.h>
 #include <lua.hpp>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -59,6 +64,19 @@ void close_scope() {
 ImGuiContext *ui = nullptr;
 std::atomic<bool> visible = false;
 std::atomic<bool> needs_render = false;
+struct ModFontRequest {
+  std::filesystem::path path;
+  float size = 0;
+  std::vector<ImWchar> ranges;
+  bool use_system_ranges = false;
+  ImFont *font = nullptr;
+};
+struct ModFontHandle { ModFontRequest *request; };
+char mod_font_handle_key;
+std::vector<std::unique_ptr<ModFontRequest>> mod_font_requests;
+std::unique_ptr<ModFontGlyphs> glyphs;
+bool font_texture_dirty = false;
+float ui_scale = 1;
 bool had_geometry = false;
 const char *visible_text(const char *text) {
   if (auto *glyphs = static_cast<ModFontGlyphs *>(ImGui::GetIO().UserData))
@@ -162,6 +180,146 @@ bool key_state(lua_State *L, int which) {
   if (key < ImGuiKey_NamedKey_BEGIN || key >= ImGuiKey_NamedKey_END)
     return false;
   return which == 0 ? ImGui::IsKeyDown(key) : which == 1 ? ImGui::IsKeyPressed(key) : ImGui::IsKeyReleased(key);
+}
+ImFont *checked_mod_font(lua_State *L, int index) {
+  if (lua_type(L, index) != LUA_TUSERDATA || lua_rawlen(L, index) != sizeof(ModFontHandle) ||
+      !lua_getmetatable(L, index))
+    return nullptr;
+  lua_rawgetp(L, LUA_REGISTRYINDEX, &mod_font_handle_key);
+  bool ours = lua_rawequal(L, -1, -2);
+  lua_pop(L, 2);
+  if (!ours) return nullptr;
+  auto *handle = static_cast<ModFontHandle *>(lua_touserdata(L, index));
+  return handle && handle->request ? handle->request->font : nullptr;
+}
+void push_mod_font(lua_State *L, ModFontRequest *request) {
+  auto *handle = static_cast<ModFontHandle *>(lua_newuserdatauv(L, sizeof(ModFontHandle), 0));
+  *handle = {request};
+  lua_rawgetp(L, LUA_REGISTRYINDEX, &mod_font_handle_key);
+  lua_setmetatable(L, -2);
+}
+std::filesystem::path mod_font_file(const char *name) {
+  std::filesystem::path relative(name);
+  if (relative.empty() || relative.is_absolute() ||
+      std::any_of(relative.begin(), relative.end(), [](const auto &part) { return part == ".."; }))
+    return {};
+  const char *home = std::getenv("NIER_INTERNO");
+  try {
+    for (const auto &root : mod_lua::framework_roots(std::filesystem::path(home ? home : ".") / "reframework")) {
+      std::error_code ec;
+      auto candidate = root / "fonts" / relative;
+      if (std::filesystem::is_regular_file(candidate, ec) && !ec)
+        return candidate;
+    }
+  } catch (const std::exception &) {
+    // A bad mod order marker must not take down a font lookup.
+  }
+  return {};
+}
+std::filesystem::path android_font_file(const char *family, bool bold, bool italic) {
+  std::string name(family ? family : "");
+  std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+  const bool mono = name.find("mono") != std::string::npos || name.find("consolas") != std::string::npos ||
+                    name.find("courier") != std::string::npos;
+  const char *style = bold ? (italic ? "BoldItalic" : "Bold") : (italic ? "Italic" : "Regular");
+  std::vector<std::filesystem::path> candidates;
+  candidates.emplace_back(std::string("/system/fonts/NotoSansCJK-") + (bold ? "Bold" : "Regular") + ".ttc");
+  if (mono) candidates.emplace_back(std::string("/system/fonts/RobotoMono-") + style + ".ttf");
+  candidates.emplace_back(std::string("/system/fonts/Roboto-") + style + ".ttf");
+  candidates.emplace_back(mono ? "/system/fonts/RobotoMono-Regular.ttf" : "/system/fonts/Roboto-Regular.ttf");
+  candidates.emplace_back("/system/fonts/NotoSansCJK-Regular.ttc");
+  for (const auto &candidate : candidates) {
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(candidate, ec) && !ec) return candidate;
+  }
+  return {};
+}
+ModFontRequest *request_mod_font(const std::filesystem::path &path, float size,
+                                 std::vector<ImWchar> ranges = {}, bool use_system_ranges = false) {
+  auto same = [&](const auto &old) {
+    return old->path == path && old->size == size && old->ranges == ranges &&
+           old->use_system_ranges == use_system_ranges;
+  };
+  auto existing = std::find_if(mod_font_requests.begin(), mod_font_requests.end(), same);
+  if (existing != mod_font_requests.end()) return existing->get();
+
+  auto request = std::make_unique<ModFontRequest>();
+  request->path = path;
+  request->size = size;
+  request->ranges = std::move(ranges);
+  request->use_system_ranges = use_system_ranges;
+  if (ui) {
+    ImGui::SetCurrentContext(ui);
+    auto &atlas = *ImGui::GetIO().Fonts;
+    const ImWchar *font_ranges = !request->ranges.empty() ? request->ranges.data()
+                                   : request->use_system_ranges && glyphs ? glyphs->ranges() : nullptr;
+    request->font = atlas.AddFontFromFileTTF(request->path.string().c_str(), request->size * ui_scale, nullptr,
+                                              font_ranges);
+    if (!request->font) return nullptr;
+    if (!atlas.Build())
+      __android_log_write(ANDROID_LOG_ERROR, "RiseLua", "Could not build MOD font atlas");
+    else
+      font_texture_dirty = true;
+  }
+  auto *selected = request.get();
+  mod_font_requests.push_back(std::move(request));
+  return selected;
+}
+int load_mod_font(lua_State *L) {
+  const char *name = luaL_checkstring(L, 1);
+  float size = luaL_checknumber(L, 2);
+  if (!lua_isnoneornil(L, 3)) {
+    luaL_checktype(L, 3, LUA_TTABLE);
+    size_t count = lua_rawlen(L, 3);
+    if (count < 1 || count % 2 != 1)
+      return luaL_argerror(L, 3, "glyph ranges must be start/end pairs followed by zero");
+    for (size_t i = 1; i + 1 < count; i += 2) {
+      lua_rawgeti(L, 3, static_cast<lua_Integer>(i));
+      lua_Integer first = luaL_checkinteger(L, -1);
+      lua_pop(L, 1);
+      lua_rawgeti(L, 3, static_cast<lua_Integer>(i + 1));
+      lua_Integer last = luaL_checkinteger(L, -1);
+      lua_pop(L, 1);
+      if (first < 0 || last < first || last > std::numeric_limits<ImWchar>::max())
+        return luaL_argerror(L, 3, "invalid glyph range");
+    }
+    lua_rawgeti(L, 3, static_cast<lua_Integer>(count));
+    lua_Integer terminator = luaL_checkinteger(L, -1);
+    lua_pop(L, 1);
+    if (terminator != 0) return luaL_argerror(L, 3, "glyph ranges must end in zero");
+  }
+  if (!std::isfinite(size) || size <= 0 || size > 256) {
+    lua_pushnil(L);
+    return 1;
+  }
+
+  std::filesystem::path found = mod_font_file(name);
+  if (found.empty()) {
+    lua_pushnil(L);
+    return 1;
+  }
+
+  std::vector<ImWchar> glyph_ranges;
+  if (!lua_isnoneornil(L, 3)) {
+    size_t count = lua_rawlen(L, 3);
+    for (size_t i = 1; i + 1 < count; i += 2) {
+      lua_rawgeti(L, 3, static_cast<lua_Integer>(i));
+      glyph_ranges.push_back(static_cast<ImWchar>(lua_tointeger(L, -1)));
+      lua_pop(L, 1);
+      lua_rawgeti(L, 3, static_cast<lua_Integer>(i + 1));
+      glyph_ranges.push_back(static_cast<ImWchar>(lua_tointeger(L, -1)));
+      lua_pop(L, 1);
+    }
+    glyph_ranges.push_back(0);
+  }
+
+  auto *selected = request_mod_font(found, size, std::move(glyph_ranges));
+  if (!selected) {
+    lua_pushnil(L);
+    return 1;
+  }
+  push_mod_font(L, selected);
+  return 1;
 }
 int more_widgets(lua_State *L, Widget kind);
 int widget(lua_State *L) {
@@ -589,11 +747,15 @@ int more_widgets(lua_State *L, Widget kind) {
   }
   case CollapsingHeader:
     return push_bool(ImGui::CollapsingHeader(visible_text(luaL_checkstring(L, 1)), luaL_optinteger(L, 2, 0)));
-  case LoadFont:  // (one font here, the system's, with every script's glyphs)
-    lua_pushnil(L);
-    return 1;
-  case PushFont:
+  case LoadFont: return load_mod_font(L);
+  case PushFont: {
+    ImFont *font = checked_mod_font(L, 1);
+    ImGui::PushFont(font ? font : ImGui::GetFont());
+    return 0;
+  }
   case PopFont:
+    ImGui::PopFont();
+    return 0;
   case PushFontSize:
   case PopFontSize:
     return 0;
@@ -736,7 +898,6 @@ int more_widgets(lua_State *L, Widget kind) {
     return luaL_error(L, "Invalid ImGui widget");
   }
 }
-std::unique_ptr<ModFontGlyphs> glyphs;
 GLint max_texture_size = 0;
 std::chrono::steady_clock::time_point last;
 
@@ -816,7 +977,6 @@ void restyle(float scale) {
   st.ScaleAllSizes(scale);
   ImGui::GetIO().FontGlobalScale = font_scale > 0 ? scale / font_scale : scale * 18 / 13;  // (its font is 13 px)
 }
-float ui_scale = 1;
 std::mutex errors_mutex;
 std::vector<std::string> errors;  // (newest last, each once)
 bool place_again = true;
@@ -896,8 +1056,8 @@ int primitive(lua_State *L) {
 
 // ---- d2d: the Lua API of cursey's reframework-d2d plugin (MIT), on the MOD UI's overlay ----------------------------
 // PC overlay mods draw with it; its DLL draws through Direct2D, which Android doesn't have, so this is the same API
-// written again on ImGui's background draw list, the one `draw` uses. Fonts are the MOD UI's own at the size asked
-// (a font file a mod brings isn't loaded), bold drawn twice a pixel apart. Images (PNG, JPEG, WebP) come from a
+// written again on ImGui's background draw list, the one `draw` uses. Fonts use MOD OTF/TTF files or an Android
+// system-family substitute. Images (PNG, JPEG, WebP) come from a
 // reframework/images folder of an enabled mod or the app's own, decoded by Android, and become GL textures on the
 // overlay's thread before the frame that uses them is drawn. Colours are ARGB, as Direct2D's.
 
@@ -986,28 +1146,51 @@ int d2d_image_size(lua_State *L) {
   return 2;
 }
 
-// A font: a table {size, bold} with the font metatable (measure). Font.new(name, size[, bold[, italic]]) or, for a
-// font file, Font.new(file, family, size, ...); create_font(name, size, bold, italic).
+// A font: Font.new(name, size[, bold[, italic]]) or Font.new(file, family, size, ...).
 int d2d_font_new(lua_State *L) {
-  int at = lua_type(L, 2) == LUA_TSTRING ? 3 : 2;  // (a font file's family name before the size)
-  lua_createtable(L, 0, 2);
-  lua_pushnumber(L, luaL_optnumber(L, at, 24));
+  int first = lua_istable(L, 1) ? 2 : 1;
+  const char *name = luaL_checkstring(L, first);
+  bool file_form = lua_type(L, first + 1) == LUA_TSTRING;
+  int size_arg = first + (file_form ? 2 : 1);
+  float size = luaL_optnumber(L, size_arg, 24);
+  bool bold = lua_toboolean(L, size_arg + 1), italic = lua_toboolean(L, size_arg + 2);
+  if (!std::isfinite(size) || size <= 0 || size > 256) {
+    lua_pushnil(L);
+    return 1;
+  }
+  auto path = file_form ? mod_font_file(name) : android_font_file(name, bold, italic);
+  if (path.empty()) {
+    lua_pushnil(L);
+    return 1;
+  }
+  auto *request = request_mod_font(path, size, {}, true);
+  if (!request) {
+    lua_pushnil(L);
+    return 1;
+  }
+  lua_createtable(L, 0, 3);
+  lua_pushnumber(L, size);
   lua_setfield(L, -2, "size");
-  lua_pushboolean(L, lua_toboolean(L, at + 1));
+  lua_pushboolean(L, bold);
   lua_setfield(L, -2, "bold");
+  push_mod_font(L, request);
+  lua_setfield(L, -2, "handle");
   lua_rawgetp(L, LUA_REGISTRYINDEX, &d2d_font_key);
   lua_setmetatable(L, -2);
   return 1;
 }
-void font_of(lua_State *L, int i, float &size, bool &bold) {
+void font_of(lua_State *L, int i, float &size, bool &bold, ImFont *&font) {
   size = 24;
   bold = false;
-  if (!lua_istable(L, i)) return;  // (a font the plugin couldn't make is nil: drawn at its default)
+  font = nullptr;
+  if (!lua_istable(L, i)) return;
   lua_getfield(L, i, "size");
   size = lua_isnumber(L, -1) ? float(lua_tonumber(L, -1)) : 24;
   lua_getfield(L, i, "bold");
   bold = lua_toboolean(L, -1);
-  lua_pop(L, 2);
+  lua_getfield(L, i, "handle");
+  font = checked_mod_font(L, -1);
+  lua_pop(L, 3);
 }
 ImFont *overlay_font() {
   auto &io = ImGui::GetIO();
@@ -1016,8 +1199,9 @@ ImFont *overlay_font() {
 int d2d_measure(lua_State *L) {  // font:measure(text) and d2d.measure_text(font, text)
   float size;
   bool bold;
-  font_of(L, 1, size, bold);
-  ImFont *font = ui ? overlay_font() : nullptr;
+  ImFont *font;
+  font_of(L, 1, size, bold, font);
+  if (!font && ui) font = overlay_font();
   ImVec2 extent = font ? font->CalcTextSizeA(size, FLT_MAX, 0, visible_text(luaL_checkstring(L, 2))) : ImVec2{};
   lua_pushnumber(L, extent.x + (bold ? 1 : 0));
   lua_pushnumber(L, extent.y);
@@ -1051,12 +1235,14 @@ int d2d_draw(lua_State *L) {
   case D2d::Text: {
     float size;
     bool bold;
-    font_of(L, 1, size, bold);
+    ImFont *font;
+    font_of(L, 1, size, bold, font);
     const char *text = visible_text(luaL_checkstring(L, 2));
     ImVec2 at{num(L, 3), num(L, 4)};
     ImU32 color = d2d_color(L, 5);
-    list->AddText(overlay_font(), size, at, color, text);
-    if (bold) list->AddText(overlay_font(), size, {at.x + 1, at.y}, color, text);
+    if (!font) font = overlay_font();
+    list->AddText(font, size, at, color, text);
+    if (bold && font == overlay_font()) list->AddText(font, size, {at.x + 1, at.y}, color, text);
     break;
   }
   case D2d::FillRect:
@@ -1354,6 +1540,10 @@ void mod_lua::service_ui_frame() {
 }
 void mod_lua::open_imgui(lua_State *L) {
   lua_newtable(L);
+  lua_pushliteral(L, "MOD font handle");
+  lua_setfield(L, -2, "__name");
+  lua_rawsetp(L, LUA_REGISTRYINDEX, &mod_font_handle_key);
+  lua_newtable(L);
   for (auto [name, kind] : {std::pair{"text", Text},
                             {"text_colored", TextColored},
                             {"same_line", SameLine},
@@ -1452,34 +1642,57 @@ extern "C" JNIEXPORT void JNICALL
 Java_io_github_iamwilmar_mhriseport_ModUi_nativeCreate(JNIEnv *, jclass,
                                                        jfloat scale) {
   std::lock_guard lock(mod_lua::lua_mutex());
+  font_texture_dirty = false;
+  for (auto &request : mod_font_requests) request->font = nullptr;
   ui = ImGui::CreateContext();
   ImGui::SetCurrentContext(ui);
   auto &io = ImGui::GetIO();
+  io.Fonts->FontBuilderIO = ImGuiFreeType::GetBuilderForFreeType();
   io.IniFilename = nullptr;
   ui_scale = scale;
+  glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_texture_size);
   // (18 at 1: between the settings menu's 16 sp rows and its titles, since this text is denser)
   const char *font = "/system/fonts/NotoSansCJK-Regular.ttc";
-  font_scale = 0;
-  if (auto f = fopen(font, "rb")) {
-    fclose(f);
-    glyphs = std::make_unique<ModFontGlyphs>(*io.Fonts);
-    if (io.Fonts->AddFontFromFileTTF(font, 18 * scale, nullptr, glyphs->ranges())) {
-      io.UserData = glyphs.get();
-      font_scale = scale;
-    } else
+  auto add_system_font = [&] {
+    font_scale = 0;
+    if (auto f = fopen(font, "rb")) {
+      fclose(f);
+      glyphs = std::make_unique<ModFontGlyphs>(*io.Fonts);
+      if (io.Fonts->AddFontFromFileTTF(font, 18 * scale, nullptr, glyphs->ranges())) {
+        io.UserData = glyphs.get();
+        font_scale = scale;
+        return;
+      }
       glyphs.reset();
-  } else {
+    }
     io.Fonts->AddFontDefault();
+  };
+  add_system_font();
+  for (auto &request : mod_font_requests) {
+    const ImWchar *ranges = !request->ranges.empty() ? request->ranges.data()
+                              : request->use_system_ranges && glyphs ? glyphs->ranges() : nullptr;
+    request->font = io.Fonts->AddFontFromFileTTF(request->path.string().c_str(), request->size * scale, nullptr,
+                                                 ranges);
   }
-  if (!io.Fonts->Build()) {
-    __android_log_write(ANDROID_LOG_ERROR, "RiseLua",
-                        "System font atlas failed to build");
+  auto atlas_fits = [&] {
+    return io.Fonts->Build() && max_texture_size > 0 && io.Fonts->TexWidth <= max_texture_size &&
+           io.Fonts->TexHeight <= max_texture_size;
+  };
+  if (!atlas_fits()) {
+    __android_log_write(ANDROID_LOG_ERROR, "RiseLua", "MOD font atlas failed or exceeds GL_MAX_TEXTURE_SIZE; using system font");
+    for (auto &request : mod_font_requests) request->font = nullptr;
     io.Fonts->Clear();
     io.UserData = nullptr;
     glyphs.reset();
-    io.Fonts->AddFontDefault();
-    font_scale = 0;
-    if (!io.Fonts->Build()) {
+    add_system_font();
+    if (!atlas_fits()) {
+      io.Fonts->Clear();
+      io.UserData = nullptr;
+      glyphs.reset();
+      font_scale = 0;
+      io.Fonts->AddFontDefault();
+    }
+    if (!atlas_fits()) {
       ImGui::DestroyContext(ui);
       ui = nullptr;
       return;
@@ -1488,7 +1701,6 @@ Java_io_github_iamwilmar_mhriseport_ModUi_nativeCreate(JNIEnv *, jclass,
   restyle(scale);
   ImGui_ImplOpenGL3_Init("#version 300 es");
   ImGui_ImplOpenGL3_NewFrame();
-  glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_texture_size);
   last = std::chrono::steady_clock::now();
   needs_render = true;
   had_geometry = false;
@@ -1539,6 +1751,10 @@ Java_io_github_iamwilmar_mhriseport_ModUi_nativeFrame(JNIEnv *, jclass, jint w,
     return 0;
   ImGui::SetCurrentContext(ui);
   auto &io = ImGui::GetIO();
+  if (font_texture_dirty) {
+    ImGui_ImplOpenGL3_DestroyFontsTexture();
+    font_texture_dirty = !ImGui_ImplOpenGL3_CreateFontsTexture();
+  }
   if (auto *data = ImGui::GetDrawData()) {
     bind_d2d_images(data);
     ImGui_ImplOpenGL3_RenderDrawData(data);
@@ -1601,7 +1817,9 @@ Java_io_github_iamwilmar_mhriseport_ModUi_nativeClose(JNIEnv *, jclass) {
   ImGui::SetCurrentContext(ui);
   ImGui_ImplOpenGL3_Shutdown();
   for (auto &image : d2d_images) image->tex = 0;  // (they go with this GL context; made again in the next one)
+  for (auto &request : mod_font_requests) request->font = nullptr;
   ImGui::DestroyContext(ui);
+  font_texture_dirty = false;
   glyphs.reset();
   ui = nullptr;
   needs_render = false;

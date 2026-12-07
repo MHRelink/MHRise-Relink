@@ -49,6 +49,17 @@ final class Apk131AndroidModFilesTest {
         }
     }
 
+    private static void rejectFile(File archive, File data, String message) throws IOException {
+        int before = ModFiles.list(data).size();
+        try (java.io.InputStream input = Files.newInputStream(archive.toPath())) {
+            ModFiles.importArchive(input, archive.getName(), data);
+            throw new AssertionError("Accepted invalid mod: " + archive);
+        } catch (IOException expected) {
+            check(expected.getMessage().contains(message), "Wrong file error: " + expected.getMessage());
+            check(ModFiles.list(data).size() == before, "Failed file import was partly committed");
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         Path base = Files.createTempDirectory(new File(args[0]).toPath(), "apk131-mods-");
         try {
@@ -59,10 +70,12 @@ final class Apk131AndroidModFilesTest {
             File questMod = ModFiles.lastImported;
             check(new File(questMod, "reframework/quests/one.json").isFile(), "Bare quest layout");
             check(new File(questMod, "reframework/quests/spawn/stage/stage1.json").isFile(), "Custom spawn layout");
-            check(new File(questMod, PcLooseMod.LUA_ORDER).isFile(), "Bare quest load order marker");
+            check(new File(questMod, ModPakSlots.LUA_ORDER).isFile(), "Bare quest load order marker");
             check(ModFiles.lastImportScripts && !ModFiles.lastImportGameFiles, "Quest import classification");
             reject(zip("quests/same.json", "{}", "quests/SAME.json", "{}"), data, "Duplicate quest");
-            reject(zip("plugins/example.dll", "windows"), data, "Windows code");
+            reject(zip("plugins/example.dll", "windows"), data, "native x64 code cannot run on Android");
+            reject(zip("Initializing Fix/RiseCharmEditorREF.dll", "MZ",
+                    "Initializing Fix/languages/zh-cn.json", "{}"), data, "no portable script implementation");
             reject(zip("plugins/RiseQuestLoader.dll", "windows"), data, "built in");
             reject(zip("re_chunk_000.pak.patch_001.pak", "pc"), data, "RomFS");
             byte[] bundle = zip("resources.zip", zip("romfs/example.bin", "game"),
@@ -73,6 +86,32 @@ final class Apk131AndroidModFilesTest {
             check(ModFiles.list(data).size() == 3, "Independent mods in a bundle");
             check(ModFiles.lastImportGameFiles && ModFiles.lastImportScripts, "Bundle aggregates restart and reload needs");
             check(ModFiles.lastImported != null && ModFiles.lastImported.isDirectory(), "Last successful import retained");
+            String overlay = "MHR Overlay/reframework/";
+            install(zip(overlay + "autorun/MHR_Overlay.lua", "return true",
+                    overlay + "data/MHR Overlay/languages/zh-cn.json", "{}",
+                    overlay + "fonts/NotoSansSC-Bold.otf", "font"), "MHR Overlay.zip", data);
+            File overlayMod = ModFiles.lastImported;
+            check(new File(overlayMod, "reframework/autorun/MHR_Overlay.lua").isFile(), "Overlay Lua staged");
+            check(new File(overlayMod, "reframework/data/MHR Overlay/languages/zh-cn.json").isFile(), "Overlay JSON staged");
+            check(new File(overlayMod, "reframework/fonts/NotoSansSC-Bold.otf").isFile(), "Overlay OTF staged");
+            check(ModFiles.scripts(overlayMod) && !ModFiles.gameFiles(overlayMod), "Overlay runtime compatibility classification");
+            if (args.length > 1) {
+                File overlayArchive = new File(args[1]);
+                try (java.io.InputStream input = Files.newInputStream(overlayArchive.toPath())) {
+                    ModFiles.importArchive(input, overlayArchive.getName(), data);
+                }
+                File installedOverlay = ModFiles.lastImported;
+                check(new File(installedOverlay, "reframework/autorun/MHR_Overlay.lua").isFile(),
+                        "Real Overlay entry script imported");
+                check(new File(installedOverlay, "reframework/autorun/MHR_Overlay/UI/drawing.lua").isFile(),
+                        "Real Overlay D2D script imported");
+                check(new File(installedOverlay, "reframework/data/MHR Overlay/languages/zh-cn.json").isFile(),
+                        "Real Overlay language data imported");
+                check(new File(installedOverlay, "reframework/fonts/NotoSansSC-Bold.otf").isFile(),
+                        "Real Overlay font imported");
+            }
+            if (args.length > 2)
+                rejectFile(new File(args[2]), data, "no portable script implementation");
             byte[] deep = zip("reframework/autorun/deep.lua", "return true");
             for (int i = 0; i < 10; i++) deep = zip("nested.zip", deep);
             reject(deep, data, "nested too deeply");
@@ -105,6 +144,14 @@ final class ModArchive {
         }
         if (files.isEmpty()) throw new IOException("Empty test ZIP");
         return files;
+    }
+
+    static Map<String, File> unpack(File archive, File staging, long maxBytes) throws IOException {
+        return unpack(archive, staging);
+    }
+
+    static void zstd(File input, File output) throws IOException {
+        throw new IOException("Zstandard is outside this test's generated ZIP inputs");
     }
 
     static byte[] zstdPrefix(File file, int count) throws IOException {

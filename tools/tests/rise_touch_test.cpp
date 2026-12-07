@@ -1,6 +1,14 @@
 #include <lua.hpp>
 #include <cstdio>
 #include <cstdlib>
+#include "loader/rise_touch.h"
+
+static_assert(rise_touch::wirebug_state_active(rise_touch::HuntHud));
+static_assert(rise_touch::wirebug_state_active(rise_touch::Village));
+static_assert(rise_touch::wirebug_state_active(rise_touch::Village | rise_touch::CanRun));
+static_assert(!rise_touch::wirebug_state_active(rise_touch::Menu | rise_touch::Village));
+static_assert(!rise_touch::wirebug_state_active(rise_touch::ItemPouch | rise_touch::Village));
+static_assert(!rise_touch::wirebug_state_active(rise_touch::Loading | rise_touch::HuntHud));
 
 static void run(lua_State *L, const char *code, int results = 0) {
     if (luaL_loadstring(L, code) || lua_pcall(L, 0, results, 0)) {
@@ -97,13 +105,49 @@ int main() {
             return hudObject{address=address, pos={x=10,y=20,z=3}, writes=0,
                 size=hudObject{w=1000,h=500},
                 get_Position=function(s) return s.pos end,
+                get_Parent=function(s) return s.parent end,
+                get_WorldMatrix=function(s)
+                    local p=s.parent and s.parent:call('get_WorldMatrix()') or
+                        {[0]={x=1,y=0},[1]={x=0,y=1},[3]={x=0,y=0}}
+                    local sx,sy=s.scaleX or 1,s.scaleY or 1
+                    return {[0]={x=p[0].x*sx,y=p[0].y*sx},[1]={x=p[1].x*sy,y=p[1].y*sy},
+                        [3]={x=p[3].x+p[0].x*s.pos.x+p[1].x*s.pos.y,
+                            y=p[3].y+p[0].y*s.pos.x+p[1].y*s.pos.y}}
+                end,
                 get_ScreenSize=function(s) return s.size end,
                 set_Position=function(s,p) s.pos=p; s.writes=s.writes+1 end}
+        end
+        function makeMapFrame(parent)
+            return hudObject{parent=parent,visible=true,pos={x=40,y=280,z=0},
+                size=hudObject{w=180,h=130},anchor=0,writes=0,
+                get_Parent=function(s) return s.parent end,
+                get_ActualVisible=function(s) return s.visible end,
+                get_Size=function(s) return s.size end,
+                get_ControlPoint=function(s) return s.anchor end,
+                get_GlobalPosition=function(s)
+                    local m=s.parent:call('get_WorldMatrix()')
+                    return {x=m[3].x+m[0].x*s.pos.x+m[1].x*s.pos.y,
+                        y=m[3].y+m[0].y*s.pos.x+m[1].y*s.pos.y}
+                end}
+        end
+        function mapCenter(frame)
+            local p=frame:call('get_GlobalPosition()')
+            local m=frame.parent:call('get_WorldMatrix()')
+            local x=(1-frame.anchor%4)*frame.size.w/2
+            local y=(1-frame.anchor//4)*frame.size.h/2
+            return p.x+m[0].x*x+m[1].x*y,p.y+m[0].y*x+m[1].y*y
+        end
+        function assertMapAt(x,y,frame)
+            frame=frame or quest.refMapBehavior.MapBack
+            local cx,cy=mapCenter(frame)
+            assert(math.abs(cx-x*mapView.size.w)<.01 and math.abs(cy-y*mapView.size.h)<.01,
+                'map frame center differs from the editor handle')
+            assert(frame.writes==0,'the map frame and its child layout must stay untouched')
         end
         mapView, itemView, actionView, scrollView, radialView, shortcutView = makeView(1), makeView(2), makeView(11), makeView(8), makeView(9), makeView(10)
         actionView.size=hudObject{w=500,h=200}
         actionView.pos={x=50,y=60,z=3}
-        quest = hudObject{refMapBehavior=hudObject{_view=mapView}}
+        quest = hudObject{refMapBehavior=hudObject{_view=mapView,MapBack=makeMapFrame(mapView)}}
         wirebugView = makeView(6)
         currentItemView=itemView
         itemPanel = hudObject{address=12, pos={x=10,y=20,z=3}, writes=0,
@@ -207,11 +251,13 @@ int main() {
         local actionStartX,actionStartY=actionPanel.pos.x,actionPanel.pos.y
         assert(not move_weapon_scroll(0,0) and scrollView.writes==0)
         assertScrollGroup(0,0)
-        assert(not move_map(0,0) and mapView.writes==0)
-        assert(move_map(.1,.2) and mapView.pos.x==110 and mapView.pos.y==120 and mapView.pos.z==3)
+        assert(move_map(.13,.78) and mapView.pos.x==0 and mapView.pos.y==45 and mapView.pos.z==3)
+        assertMapAt(.13,.78) -- The home handle is also absolute, even when the game's layout starts elsewhere.
+        assert(move_map(.1,.2) and mapView.pos.x==-30 and mapView.pos.y==-245 and mapView.pos.z==3)
+        assertMapAt(.1,.2)
         assert(itemView.writes==0) -- Separate transform state.
         for i=1,100 do assert(move_map(.1,.2)) end
-        assert(mapView.writes==1 and mapView.pos.x==110) -- Never accumulates offsets.
+        assert(mapView.writes==2 and mapView.pos.x==-30) -- Never accumulates offsets.
         assert(move_items(-.2,-.1) and itemView.pos.x==-190 and itemView.pos.y==-30 and
             itemPanel.pos.x==10 and itemPanel.pos.y==20 and actionPanel.pos.x==actionStartX and actionPanel.pos.y==actionStartY,
             'the pouch handle applies one transform to the item View and leaves the action prompt fixed')
@@ -235,7 +281,7 @@ int main() {
         assert(not move_items(0,0) and currentItemView.pos.x==10 and currentItemView.pos.y==20 and
             itemPanel.pos.x==10 and itemPanel.pos.y==20 and
             actionPanel.pos.x==actionStartX and actionPanel.pos.y==actionStartY)
-        assert(mapView.pos.x==110)
+        assertMapAt(.1,.2)
         assert(move_wirebug(.1,.2) and wirebugView.pos.x==110 and wirebugView.pos.y==120)
         for i=1,100 do assert(move_wirebug(.1,.2)) end
         assert(wirebugView.writes==1)
@@ -266,21 +312,90 @@ int main() {
         assert(move_shortcut(-.2,-.1) and shortcutPanel.pos.x==-190 and shortcutPanel.pos.y==-30)
         assert(radialPanel.pos.x==110 and radialPanel.pos.y==120) -- Independent radial transform.
         assert(shortcutPanel.pos.x==-190 and shortcutPanel.pos.y==-30) -- Independent shortcut transform.
-        assert(mapView.pos.x==110 and wirebugView.pos.x==110)
+        assertMapAt(.1,.2)
+        assert(wirebugView.pos.x==110)
         assert(actionPanel.pos.x==10 and actionPanel.pos.y==20)
-        mapView.pos={x=30,y=40,z=5} -- Game relayout supplies a new base.
-        assert(move_map(.1,.2) and mapView.pos.x==130 and mapView.pos.y==140)
-        assert(not move_map(0,0) and mapView.pos.x==30 and mapView.pos.y==40 and mapView.pos.z==5)
-        assert(not move_map(0,0) and mapView.writes==3)
-        mapView=makeView(3); quest.refMapBehavior._view=mapView
-        assert(move_map(.1,0) and mapView.pos.x==110)
-        quest.refMapBehavior=nil; assert(not move_map(.1,0))
-        mapView=makeView(4); quest.refMapBehavior=hudObject{_view=mapView}
-        assert(move_map(.2,0) and mapView.pos.x==210)
+        mapView.pos={x=30,y=40,z=5} -- Game relayout cannot replace the editor-selected map center.
+        assert(move_map(.1,.2) and mapView.pos.x==-30 and mapView.pos.y==-245 and mapView.pos.z==5)
+        assertMapAt(.1,.2)
+        assert(move_map(.13,.78)) -- Reset returns to the same absolute home as the editor.
+        assertMapAt(.13,.78)
         local writes=mapView.writes
-        mapView.size.w=0/0; assert(move_map(.2,0) and mapView.writes==writes)
-        mapView.size.w=1000; assert(move_map(0/0,0) and mapView.writes==writes)
-        mapView.pos.x=math.huge; assert(move_map(.2,0) and mapView.writes==writes)
+        assert(move_map(.13,.78) and mapView.writes==writes)
+        mapView=makeView(3); quest.refMapBehavior._view=mapView
+        quest.refMapBehavior.MapBack=makeMapFrame(mapView)
+        assert(move_map(.1,.2)); assertMapAt(.1,.2)
+        quest.refMapBehavior=nil; assert(move_map(.1,.2))
+        mapView=makeView(4); quest.refMapBehavior=hudObject{_view=mapView,MapBack=makeMapFrame(mapView)}
+        assert(move_map(.2,.3)); assertMapAt(.2,.3)
+        -- Screen ratios, rebuilt layouts and scaled parents all use measured geometry.
+        for _,size in ipairs({{1280,960},{1440,900},{1280,720},{1680,720},{3200,1440}}) do
+            mapView.size.w,mapView.size.h=size[1],size[2]
+            mapView.pos={x=30,y=40,z=3}
+            assert(move_map(.83,.27)); assertMapAt(.83,.27)
+            local previousX,previousY=.13,.78
+            assert(move_map(previousX,previousY)); assertMapAt(previousX,previousY)
+            for step=1,60 do
+                local beforeX,beforeY=mapCenter(quest.refMapBehavior.MapBack)
+                local x,y=.13+.7*step/60,.78-.51*step/60
+                assert(move_map(x,y)); assertMapAt(x,y)
+                local afterX,afterY=mapCenter(quest.refMapBehavior.MapBack)
+                assert(math.abs(afterX-beforeX-(x-previousX)*size[1])<.01 and
+                    math.abs(afterY-beforeY-(y-previousY)*size[2])<.01,
+                    'the real map must follow every drag step by the same screen delta as the frame')
+                previousX,previousY=x,y
+            end
+            -- Release keeps the selected center even when the game rebuilds its position every frame.
+            for step=1,30 do
+                mapView.pos={x=30+step,y=40-step,z=3}
+                assert(move_map(previousX,previousY)); assertMapAt(previousX,previousY)
+            end
+            local settledWrites=mapView.writes
+            for step=1,30 do
+                assert(move_map(previousX,previousY)); assertMapAt(previousX,previousY)
+            end
+            assert(mapView.writes==settledWrites,'a fixed map must not accumulate movement or redundant writes')
+        end
+        local parent=makeView(30)
+        parent.scaleX,parent.scaleY=2,.5
+        mapView.parent=parent
+        mapView.scaleX,mapView.scaleY=.75,1.5
+        quest.refMapBehavior.MapBack.anchor=10 -- Bottom-right control point.
+        assert(move_map(.76,.44)); assertMapAt(.76,.44)
+        local parentMatrix=parent.get_WorldMatrix
+        parent.get_WorldMatrix=function()
+            return {[0]={x=0,y=2},[1]={x=-.5,y=0},[3]={x=30,y=40}}
+        end
+        for _,anchor in ipairs({0,1,2,4,5,6,8,9,10}) do
+            quest.refMapBehavior.MapBack.anchor=anchor
+            assert(move_map(.64,.36)); assertMapAt(.64,.36)
+        end
+        parent.get_WorldMatrix=parentMatrix
+        local frame=quest.refMapBehavior.MapBack
+        frame.visible=false
+        assert(move_map(.7,.4)); assertMapAt(.7,.4) -- MAP_DEFAULT hides MapBack while the map remains active.
+        mapView.pos={x=30,y=40,z=3}
+        assert(move_map(.7,.4)); assertMapAt(.7,.4)
+        local rampage=makeMapFrame(mapView)
+        rampage.anchor=5
+        quest.refMapBehavior.MapBackHyakuryu=rampage
+        assert(move_map(.7,.4)); assertMapAt(.7,.4)
+        quest.refMapBehavior.MapBack=nil
+        assert(move_map(.6,.5)); assertMapAt(.6,.5,rampage)
+        rampage.visible=false
+        assert(move_map(.5,.5)); assertMapAt(.5,.5,rampage)
+        mapView.pos={x=30,y=40,z=3}
+        assert(move_map(.5,.5)); assertMapAt(.5,.5,rampage)
+        quest.refMapBehavior.MapBack=frame
+        assert(move_map(.5,.5)); assertMapAt(.5,.5)
+        local writes=mapView.writes
+        mapView.size.w=0/0; assert(move_map(.2,.3) and mapView.writes==writes)
+        mapView.size.w=1000; assert(move_map(0/0,.3) and mapView.writes==writes)
+        assert(move_map(-.1,.3) and mapView.writes==writes)
+        frame.anchor=3; assert(move_map(.2,.3) and mapView.writes==writes)
+        frame.anchor=0; frame.size.h=0; assert(move_map(.2,.3) and mapView.writes==writes)
+        frame.size.h=130; parent.scaleX=0; assert(move_map(.2,.3) and mapView.writes==writes)
+        parent.scaleX=2; mapView.pos.x=math.huge; assert(move_map(.2,.3) and mapView.writes==writes)
         mapView.pos={x=210,y=20,z=3}
         assert(not move_items(0,0))
         assert(move_items(.1,.2) and currentItemView.pos.x==110 and currentItemView.pos.y==120 and
@@ -291,11 +406,11 @@ int main() {
             'resetting the item View leaves the action prompt fixed')
         gui.guiHudItemActionSliderUIObject=nil
         assert(not move_items(.1,0))
-        assert(not move_map(0,0) and mapView.pos.x==10)
+        assert(move_map(.13,.78)); assertMapAt(.13,.78)
         itemView=makeView(5)
         gui.guiHudItemActionSliderUIObject=hudObject{getComponent=function() error('action slider unavailable') end}
         assert(not pcall(move_items,.1,0))
-        assert(move_map(.1,0) and mapView.pos.x==110) -- Item failure cannot block map.
+        assert(move_map(.1,.2)); assertMapAt(.1,.2) -- Item failure cannot block map.
         local scrollOk, scrollActive=pcall(move_weapon_scroll,0,0)
         assert(scrollOk and not scrollActive)
         assertScrollGroup(0,0)

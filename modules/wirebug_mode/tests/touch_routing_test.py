@@ -87,6 +87,7 @@ public final class WirebugTouchRoutingTest {
         void buttonRemoved() {}
     }
     final Host host = new Host();
+    void refreshContent() {}
     void publishHudLayout() {}
     boolean hiddenByPad() { return false; }
     boolean wheelCombo(Ctl control) { return false; }
@@ -133,6 +134,12 @@ public final class WirebugTouchRoutingTest {
                 check(pad.label(control).equals(Controls.names(expected)), "rendered text agrees with actual output");
                 check(held.mask == (ZL | action), "raw finger binding stays unchanged");
                 check(pad.released == 0 && held.id == 1 && other.id == 2, "mode polling does not cancel touch owners");
+            }
+            for (int i = 0; i < states.length; i++) {
+                pad.gameState = RiseGameState.VILLAGE | states[i];
+                long expected = modifiers[i] | action;
+                check(pad.aggregate(false) == (expected | Y), "village controls follow the selected operation type");
+                check(pad.label(control).equals(Controls.names(expected)), "village label agrees with emitted shoulder");
             }
             check(pad.invalidated == states.length, "each mode transition refreshes retained glyphs");
             held.id = -1; other.id = -1;

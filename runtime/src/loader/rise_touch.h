@@ -9,6 +9,9 @@ enum State : unsigned {
     BowChargeR = 1024, BowChargeX = 2048, BowChargeZr = 4096,
     WirebugL = 8192, WirebugZl = 16384, WirebugR = 32768, WirebugZr = 65536
 };
+constexpr bool wirebug_state_active(unsigned state) {
+    return (state & (HuntHud | Village)) != 0 && (state & (Menu | ItemPouch | Loading)) == 0;
+}
 void update(const Module &, rise::Tdb &, uintptr_t context, uintptr_t manager, uintptr_t encoded_base);
 unsigned state();
 bool radial_geometry(float out[5]);

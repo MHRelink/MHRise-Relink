@@ -7,7 +7,7 @@ final class RiseWirebugMode extends RiseOptionalModules.Module {
         if (original == 0 || (control != Controls.Ctl.WIREBUG_A && control != Controls.Ctl.WIREBUG_X
                 && control != Controls.Ctl.WIREBUG_XA)) return original;
         int blocked = RiseGameState.MENU | RiseGameState.ITEM_POUCH | RiseGameState.LOADING;
-        if ((state & RiseGameState.HUNT_HUD) == 0 || (state & blocked) != 0) return 0;
+        if ((state & (RiseGameState.HUNT_HUD | RiseGameState.VILLAGE)) == 0 || (state & blocked) != 0) return 0;
         int mode = state & RiseGameState.WIREBUG_MODIFIERS;
         long shoulder = mode == RiseGameState.WIREBUG_L ? Controls.L
                 : mode == RiseGameState.WIREBUG_ZL ? Controls.ZL

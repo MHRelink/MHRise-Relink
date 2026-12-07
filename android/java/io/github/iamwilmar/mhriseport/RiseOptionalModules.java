@@ -76,6 +76,10 @@ final class RiseOptionalModules {
         void wheelUsed(int wheel, long now) {}
         boolean wheelOpen(int wheel, long now) { return false; }
         long nextWheelExpiry(long now) { return Long.MAX_VALUE; }
+        boolean hudAdjustmentAvailable() { return false; }
+        boolean hudAdjustmentEditing() { return false; }
+        void hudAdjustmentEditing(boolean active) {}
+        void resetHudLayout(float[][] positions) {}
     }
 
     private static final String[] CLASSES = {"RiseWheelRetention", "RiseAutoRun", "RiseDrawDistanceModule",
@@ -83,7 +87,8 @@ final class RiseOptionalModules {
             "RiseWheelIconsModule", "RiseControllerBindingsModule", "RisePerformanceHudModule",
             "RiseBindlessArraysModule", "RiseMesaCacheModule", "RiseBakedDriverModule", "RiseWheelGlowModule",
             "RiseControlsExportModule", "RiseHudProbeModule", "RisePalamuteRide", "RiseBowStickX", "RiseComboBranchesOnly",
-            "RiseWirebugMode", "RiseWheelCameraSwipe"};
+            "RiseWirebugMode", "RiseWheelCameraSwipe", "RiseHudAdjustmentModule",
+            "RisePowerHudModule"};
     static final Module ACTION_BARS = loadActionBars();
     static final RiseOptionalModules EMPTY = new RiseOptionalModules();
     private final ArrayList<Module> modules = new ArrayList<>();
@@ -234,4 +239,8 @@ final class RiseOptionalModules {
         for (Module m : modules) expiry = Math.min(expiry, m.nextWheelExpiry(now));
         return expiry;
     }
+    boolean hudAdjustmentAvailable() { for (Module m : modules) if (m.hudAdjustmentAvailable()) return true; return false; }
+    boolean hudAdjustmentEditing() { for (Module m : modules) if (m.hudAdjustmentEditing()) return true; return false; }
+    void hudAdjustmentEditing(boolean active) { for (Module m : modules) m.hudAdjustmentEditing(active); }
+    void resetHudLayout(float[][] positions) { for (Module m : modules) m.resetHudLayout(positions); }
 }

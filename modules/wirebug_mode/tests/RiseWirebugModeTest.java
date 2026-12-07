@@ -56,11 +56,15 @@ public final class RiseWirebugModeTest {
                 if (Integer.bitCount(selection) == 1) expected = face | SHOULDERS[Integer.numberOfTrailingZeros(selection)];
                 equal(expected, enabled.controlButtons(control, state, original), "only one verified shoulder is accepted");
             }
-            for (int state : new int[] {0, RiseGameState.MENU, RiseGameState.CAN_RUN, RiseGameState.VILLAGE,
+            for (int state : new int[] {0, RiseGameState.MENU, RiseGameState.CAN_RUN,
                     RiseGameState.HUNT_HUD | RiseGameState.MENU, RiseGameState.HUNT_HUD | RiseGameState.ITEM_POUCH,
                     RiseGameState.HUNT_HUD | RiseGameState.LOADING})
                 for (int mode : MODES)
                     equal(0, enabled.controlButtons(control, state | mode, original), "unavailable game state suppresses shortcut");
+            for (int i = 0; i < MODES.length; i++)
+                equal(SHOULDERS[i] | face,
+                        enabled.controlButtons(control, RiseGameState.VILLAGE | MODES[i], original),
+                        "village shortcut follows the current operation type");
             equal(Controls.ZR | face,
                     enabled.controlButtons(control, RiseGameState.HUNT_HUD | RiseGameState.WIREBUG_ZR
                             | RiseGameState.CAN_RUN | RiseGameState.VILLAGE | RiseGameState.RUN_R | RiseGameState.BOW_CHARGE_X, original),

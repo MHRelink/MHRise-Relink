@@ -259,6 +259,7 @@ final class SaveFiles {
         }
         List<SaveData.Root> template = steamTemplate(data, o.name);
         List<SaveData.Root> roots = SaveData.fill(template, o.roots(), o.name, false, new SaveData.Counts());
+        if (template == null) roots = SteamSaveDefaultsBridge.add(roots);
         if (id != 0 && curve >= 0) {
             encrypted[0] = true;
             return SaveData.steamFile(SaveData.write(roots, SaveData.STEAM_BASE), id, citrus(c), curve);
@@ -271,7 +272,9 @@ final class SaveFiles {
         String s = encrypted ? " Encrypted for the Steam account set in Saves."
                 : " Not encrypted: set the Steam account first (Saves → Set from a Steam save), or encrypt these with a save "
                         + "editor such as ree-save-editor.";
-        if (!template) s += " Without a Steam save of yours to fill, a few things only the PC version has are missing.";
+        if (!template) s += SteamSaveDefaultsBridge.available()
+                ? " Without a Steam save of yours to fill, built-in PC/Steam defaults were added."
+                : " Without a Steam save of yours to fill, a few things only the PC version has are missing.";
         return s;
     }
 

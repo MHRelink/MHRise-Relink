@@ -75,7 +75,8 @@ int length(lua_State *L) {
 enum class Op { Dot, Add, Subtract, Scale, Cross, Lerp, Normalized, Normalize };
 template <Op op> int calculate(lua_State *L) {
   int k = argkind(L);
-  auto a = arg(L, 1, k);
+  int vector_arg = op == Op::Scale && lua_type(L, 1) == LUA_TNUMBER ? 2 : 1;
+  auto a = arg(L, vector_arg, k);
   Value out{};
   if constexpr (op == Op::Normalized || op == Op::Normalize) {
     float sum = 0;
@@ -89,7 +90,7 @@ template <Op op> int calculate(lua_State *L) {
       return 0;
     }
   } else if constexpr (op == Op::Scale) {
-    float scalar = luaL_checknumber(L, 2);
+    float scalar = luaL_checknumber(L, 3 - vector_arg);
     for (int i = 0; i < dimensions[k]; ++i)
       out.v[i] = a.v[i] * scalar;
   } else {

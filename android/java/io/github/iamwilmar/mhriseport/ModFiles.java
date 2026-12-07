@@ -211,7 +211,16 @@ final class ModFiles {
     }
 
     static synchronized void prepareForLaunch(File data) throws IOException {
-        PcLooseMod.prepareSlots(data);
+        ModPakSlots.prepareForLaunch(data);
+    }
+
+    private static boolean barePak(String path) {
+        String lower = path.toLowerCase(Locale.ROOT);
+        return lower.endsWith(".pak") && !lower.matches("(?:.*/)?romfs/[^/]+\\.pak");
+    }
+
+    private static boolean isSwitchPak(File pak, File game) throws IOException {
+        return !RisePak.find(game, new java.util.HashSet<>(RisePak.entries(pak).keySet())).isEmpty();
     }
 
     static String importArchive(ContentResolver cr, Uri uri, File data) throws IOException {
@@ -249,7 +258,7 @@ final class ModFiles {
             List<String> inner = new ArrayList<>(), paks = new ArrayList<>();
             for (String name : files.keySet())
                 if (name.toLowerCase(Locale.ROOT).matches(".+\\.(?:zip|7z|rar)")) inner.add(name);
-                else if (PcPak.isBare(name)) paks.add(name);
+                else if (barePak(name)) paks.add(name);
             if (inner.size() + paks.size() == files.size() && (!inner.isEmpty() || paks.size() > 1)) {
                 List<String> added = new ArrayList<>(), failed = new ArrayList<>();
                 for (String path : inner) {
@@ -268,7 +277,7 @@ final class ModFiles {
                     File own = Files.createTempDirectory(work.toPath(), "pak-").toFile();
                     try {
                         added.add(installUnpacked(one, name + ".pak", data, own, kind));
-                    } catch (PcPak.Unknown e) {
+                    } catch (PcModConversion.Unknown e) {
                         failed.add(name + ": " + e.getMessage() + " (add it on its own to say which)");
                     } catch (IOException e) {
                         failed.add(name + ": " + e.getMessage());
@@ -299,63 +308,43 @@ final class ModFiles {
         File staged = new File(work, "ready");
         Files.createDirectory(staged.toPath());
         List<String> paks = new ArrayList<>();
-        for (String name : files.keySet()) if (PcPak.isBare(name)) paks.add(name);
-        PcPak.unnamed = 0;
-        PcLooseMod.updated = PcLooseMod.unmatched = 0;
-        RiseTexture.bigger = 0;
+        for (String name : files.keySet()) if (barePak(name)) paks.add(name);
+        List<File> pcPaks = new ArrayList<>();
         File switchPak = null;
         if (!paks.isEmpty() && files.keySet().stream().noneMatch(n -> n.matches("(?i)(?:.*/)?(?:natives|romfs)/.+"))) {
-            File game = PcLooseMod.romfs(data);
-            List<File> pcPaks = new ArrayList<>(), switchPaks = new ArrayList<>();
+            File game = ModPakSlots.romfs(data);
+            List<File> switchPaks = new ArrayList<>();
             files = new LinkedHashMap<>(files);
             for (String name : paks) {
                 File pak = files.remove(name);
-                boolean nsw = kind != null ? kind.equals("switch") : PcPak.isSwitch(pak, game);
+                boolean nsw = kind != null ? kind.equals("switch") : isSwitchPak(pak, game);
                 (nsw ? switchPaks : pcPaks).add(pak);
             }
             if (switchPaks.size() > 1 || (!switchPaks.isEmpty() && !pcPaks.isEmpty()))
                 throw new IOException("more than one .pak, not all PC ones. Add each Switch .pak as a mod of its own");
-            if (!pcPaks.isEmpty()) {
-                try {
-                    files.putAll(PcPak.unpack(pcPaks, data, work));
-                } catch (PcPak.Unknown e) {
-                    if (kind == null) throw e;
-                    throw new IOException("none of its files are in the PC game's file list, so none can be converted");
-                }
-            } else switchPak = switchPaks.get(0);
+            if (pcPaks.isEmpty() && !switchPaks.isEmpty()) switchPak = switchPaks.get(0);
         }
-        Map<String, File> pc = PcLooseMod.select(files);
+        PcModConversion.Result pcConversion;
+        try {
+            pcConversion = PcModConversion.convert(files, pcPaks, data, work, staged);
+        } catch (PcModConversion.Unknown unknown) {
+            if (kind != null)
+                throw new IOException("none of its files are in the PC game's file list, so none can be converted");
+            throw unknown;
+        }
+        files = pcConversion.files;
         int scripts = stageFramework(files, staged);
         int quests = stageQuests(files, staged);
         String description;
-        if (!pc.isEmpty()) {
-            File game = PcLooseMod.romfs(data);
-            int slot = PcLooseMod.nextSlot(data, game);
-            File romfs = new File(staged, "romfs");
-            Files.createDirectory(romfs.toPath());
-            int count = PcLooseMod.convert(pc, game, data, work, new File(romfs, PcLooseMod.name(slot)));
-            Files.write(new File(staged, PcLooseMod.MARKER).toPath(),
-                    Long.toString(PcLooseMod.nextOrder(data)).getBytes(StandardCharsets.UTF_8));
-            description = count + " PC resources converted";
-            if (PcLooseMod.updated > 0)
-                description += " (" + PcLooseMod.updated + " brought up to the Switch game's class versions)";
-            if (RiseTexture.bigger > 0)
-                description += " (" + RiseTexture.bigger + " textures kept at their PC size: no smaller copy in them)";
-            if (PcPak.unnamed > 0)
-                description += " (" + PcPak.unnamed + " of the .pak's files left out: no known name)";
-            if (PcLooseMod.unmatched > 0)
-                description += " (" + PcLooseMod.unmatched + " class versions not found in the Switch game: a weapon or prefab may not load)";
-            long inactive =
-                    files.keySet().stream().filter(n -> n.matches("(?i)(?:.*/)?natives/stm/.+")).count() - pc.size();
-            if (inactive > 0)
-                description += ", " + inactive + " inactive or metadata files skipped";
+        if (pcConversion.description != null) {
+            description = pcConversion.description;
         } else if (switchPak != null) {
             File romfs = new File(staged, "romfs");
             Files.createDirectory(romfs.toPath());
-            int slot = PcLooseMod.nextSlot(data, PcLooseMod.romfs(data));
-            Files.move(switchPak.toPath(), new File(romfs, PcLooseMod.name(slot)).toPath());
-            Files.write(new File(staged, PcLooseMod.MARKER).toPath(),
-                    Long.toString(PcLooseMod.nextOrder(data)).getBytes(StandardCharsets.UTF_8));
+            int slot = ModPakSlots.nextSlot(data, ModPakSlots.romfs(data));
+            Files.move(switchPak.toPath(), new File(romfs, ModPakSlots.name(slot)).toPath());
+            Files.write(new File(staged, ModPakSlots.MARKER).toPath(),
+                    Long.toString(ModPakSlots.nextOrder(data)).getBytes(StandardCharsets.UTF_8));
             description = "Switch .pak";
         } else if (scripts + quests == 0
                 || files.keySet().stream().anyMatch(
@@ -365,9 +354,9 @@ final class ModFiles {
             description = "";
         }
         if (scripts + quests > 0) {
-            if (pc.isEmpty())
-                Files.write(new File(staged, PcLooseMod.LUA_ORDER).toPath(),
-                        Long.toString(PcLooseMod.nextOrder(data)).getBytes(StandardCharsets.UTF_8));
+            if (pcConversion.description == null)
+                Files.write(new File(staged, ModPakSlots.LUA_ORDER).toPath(),
+                        Long.toString(ModPakSlots.nextOrder(data)).getBytes(StandardCharsets.UTF_8));
             if (scripts > 0) description += (description.isEmpty() ? "" : ", ") + scripts + " Lua/data files";
         }
         if (quests > 0) description += (description.isEmpty() ? "" : ", ") + quests + " quest files";
@@ -477,7 +466,8 @@ final class ModFiles {
             if (pak) throw new IOException("a PC .pak mod. Only its loose files can be added (natives/STM: many mods offer "
                     + "a loose or Fluffy Mod Manager version)");
             if (questLoader) throw new IOException("Quest Loader, which the port has built in: add the quest mods themselves");
-            if (plugin) throw new IOException("a REFramework plugin (.dll): Windows code, which can't run on Android");
+            if (plugin) throw new IOException("a Windows REFramework plugin (.dll): its native x64 code cannot run on Android; "
+                    + "this archive has no portable script implementation, so porting it needs source code or a separate Android implementation");
             throw new IOException("No natives/STM, romfs, exefs, cheats or natives folder");
         }
         int count = 0;

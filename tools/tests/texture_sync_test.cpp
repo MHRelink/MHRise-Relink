@@ -312,6 +312,41 @@ static bool test_watched_handle_table(auto& e, nvn::Texture& source) {
     watched[9] = reference[9] = 6;
     const auto dirty = checked_set();
     ok &= transformed && shifted && shifted != transformed && dirty && dirty != shifted;
+    uniform.address = heap;
+    const auto repeated = e.bindless_set(stages);
+    const auto memo_hits = e.prof_bindless_memo_;
+    ok &= repeated == dirty && e.bindless_set(stages) == dirty && e.prof_bindless_memo_ == memo_hits + 1;
+    auto expected_hash = [&] {
+        uint64_t hash = 0x9E3779B97F4A7C15ull ^ binding.count;
+        for (uint32_t k = 0; k < binding.count; ++k) {
+            uint32_t word;
+            memcpy(&word, reinterpret_cast<const void*>(heap + (size_t{k} << binding.size_shift)), sizeof word);
+            hash = (hash ^ word) * 0x100000001B3ull + (hash >> 29);
+        }
+        return hash;
+    };
+    uint64_t hash = 0;
+    ok &= e.handle_runs(heap, binding.count, binding, &hash) && hash == expected_hash();
+    const auto unchanged_hash = hash;
+    ok &= e.handle_runs(heap, binding.count, binding, &hash) && hash == unchanged_hash;
+    // This handle still selects a default descriptor; its raw bytes must invalidate the memo too.
+    watched[10] = reference[10] = 15;
+    ok &= e.handle_runs(heap, binding.count, binding, &hash) && hash != unchanged_hash && hash == expected_hash();
+    ok &= checked_set() == dirty;
+    for (uint32_t count : {0u, 1u, 31u, 32u, 64u}) {
+        binding.count = count;
+        hash = 0;
+        const auto* runs = e.handle_runs(heap, count, binding, &hash);
+        ok &= count < 32 ? !runs && hash == 0 : runs && hash == expected_hash();
+        if (count) ok &= checked_set() != VK_NULL_HANDLE;
+    }
+    for (uint32_t shift : {0u, 2u, 16u, 63u, 64u, 255u}) {
+        binding.size_shift = shift;
+        hash = 0;
+        const auto* runs = e.handle_runs(heap, binding.count, binding, &hash);
+        ok &= shift < 16 ? runs && hash == expected_hash() : !runs && hash == 0;
+        ok &= checked_set() != VK_NULL_HANDLE;
+    }
     e.st_.texture_pool = saved_textures;
     e.st_.sampler_pool = saved_samplers;
     uniform = saved_uniform;

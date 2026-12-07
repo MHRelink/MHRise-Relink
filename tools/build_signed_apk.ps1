@@ -38,20 +38,27 @@ if ([IO.Path]::GetFullPath($properties.storeFile) -ne [IO.Path]::GetFullPath($ke
 }
 
 $buildRoot = [IO.Path]::GetFullPath((Join-Path $root 'build'))
-$apkName = 'mhriseport-jp-mod-adapt-signed-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.apk'
+$buildStamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$apkName = 'MHRise-Relink-v1.2.7-signed-' + $buildStamp + '.apk'
 $apkPath = [IO.Path]::GetFullPath((Join-Path $buildRoot $apkName))
+$stagePath = [IO.Path]::GetFullPath((Join-Path $buildRoot ('apk-stage-' + $buildStamp)))
 if (-not $apkPath.StartsWith($buildRoot + [IO.Path]::DirectorySeparatorChar,
         [StringComparison]::OrdinalIgnoreCase)) {
     throw 'APK output must remain inside the repository build directory.'
 }
 if (Test-Path -LiteralPath $apkPath) { throw "Refusing to overwrite existing APK: $apkPath" }
+if (-not $stagePath.StartsWith($buildRoot + [IO.Path]::DirectorySeparatorChar,
+        [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'APK staging output must remain inside the repository build directory.'
+}
+if (Test-Path -LiteralPath $stagePath) { throw "Refusing to reuse existing staging directory: $stagePath" }
 function ConvertTo-BashPath([string] $path, [string] $mode = '-m') {
     $result = & $cygpath $mode $path
     if ($LASTEXITCODE -ne 0) { throw 'Could not resolve a Git Bash path.' }
     return $result.Trim()
 }
 
-$names = @('ANDROID_HOME', 'ANDROID_SDK_ROOT', 'NDK_DIR', 'BUILD_ROOT', 'APK_OUT',
+$names = @('ANDROID_HOME', 'ANDROID_SDK_ROOT', 'NDK_DIR', 'BUILD_ROOT', 'APK_OUT', 'APK_STAGE',
     'RELEASE', 'LUA_LAB', 'FFMPEG', 'KEYSTORE', 'KS_PASS', 'KEY_ALIAS', 'CMAKE_GENERATOR')
 $previous = @{}
 foreach ($name in $names) { $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
@@ -61,6 +68,7 @@ try {
     $env:NDK_DIR = ConvertTo-BashPath $ndkPath
     $env:BUILD_ROOT = ConvertTo-BashPath $buildRoot
     $env:APK_OUT = ConvertTo-BashPath $apkPath
+    $env:APK_STAGE = ConvertTo-BashPath $stagePath
     $env:KEYSTORE = ConvertTo-BashPath $keystorePath
     $env:KS_PASS = $properties.storePassword
     $env:KEY_ALIAS = $properties.keyAlias

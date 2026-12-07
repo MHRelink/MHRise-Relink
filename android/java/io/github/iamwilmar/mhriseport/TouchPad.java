@@ -341,9 +341,11 @@ final class TouchPad extends View {
     private void publishHudLayout() {
         for (int i = 0; i < RiseHudEditor.PART_COUNT; i++) {
             Ctl part = RiseHudEditor.part(i);
+            if (part == Ctl.HUD_MAP && !cfg.optional().hudAdjustmentAvailable()) continue;
             float[] p = cfg.place[part.ordinal()];
             if (part == Ctl.HUD_AMMO) RiseHudEditor.move(part, p[0], p[1], 0, 0, 1, 1, p);
-            float dx = p[0] - RiseHudEditor.homeX(part), dy = p[1] - RiseHudEditor.homeY(part);
+            float dx = part == Ctl.HUD_MAP ? p[0] : p[0] - RiseHudEditor.homeX(part);
+            float dy = part == Ctl.HUD_MAP ? p[1] : p[1] - RiseHudEditor.homeY(part);
             if (publishedHud[2 * i] == dx && publishedHud[2 * i + 1] == dy) continue;
             host.hudPosition(i, dx, dy);
             publishedHud[2 * i] = dx; publishedHud[2 * i + 1] = dy;
@@ -440,7 +442,12 @@ final class TouchPad extends View {
         return false;
     }
     private boolean active(Ctl c) {
-        if (c.hud()) return editing && RiseHudEditor.available(c);
+        boolean hudEditing = editing && cfg.optional().hudAdjustmentEditing();
+        if (hudEditing) {
+            if (c == Ctl.HUD_MAP) refreshContent();
+            return c.hud() && RiseHudEditor.available(c);
+        }
+        if (c.hud()) return false;
         if (c == Ctl.MENU) return true;  // (siempre: es la forma de volver a encender los demás)
         if (!cfg.touchOn || hiddenByPad()) return false;
         if (!editing && !cfg.optional().controlsVisible() && c != Ctl.MOD && c != Ctl.B && c != Ctl.X && c != Ctl.Y)
@@ -454,6 +461,14 @@ final class TouchPad extends View {
         if (c.combo() && wheelCombo(c) && !editing) return false;
         if (c.combo() && cfg.combo[c.comboIndex()] == 0) return false;
         return cfg.shown[c.ordinal()] || editing;
+    }
+
+    void startEditing(boolean hud) {
+        releaseAll();
+        cfg.optional().hudAdjustmentEditing(hud && cfg.optional().hudAdjustmentAvailable());
+        editing = true;
+        selected = null;
+        invalidate();
     }
 
     // El control bajo un punto: el más cercano a su centro entre los que lo tienen dentro (un poco más grandes de lo
@@ -1189,18 +1204,20 @@ final class TouchPad extends View {
     private float gridStep() { return getHeight() / 40f; }
 
     private boolean barVisible(int i) {
+        if (cfg.optional().hudAdjustmentEditing()) return i == BAR_GRID || i == BAR_RESET || i == BAR_DONE;
         return cfg.optional().standaloneCombosVisible() || (i != BAR_ADD && i != BAR_DELETE);
     }
 
     private RectF barItem(int i) {
         float h = getHeight() * 0.085f, w = getHeight() * 0.17f, gap = h * 0.3f;
-        int count = BAR_ITEMS;
-        if (!cfg.optional().standaloneCombosVisible()) {
-            count -= 2;
-            i -= (i > BAR_ADD ? 1 : 0) + (i > BAR_DELETE ? 1 : 0);
+        int count = 0, index = 0;
+        for (int item = 0; item < BAR_ITEMS; item++) {
+            if (!barVisible(item)) continue;
+            if (item == i) index = count;
+            count++;
         }
         float total = count * w + (count - 1) * gap;
-        float x = (getWidth() - total) / 2 + i * (w + gap), y = getHeight() * 0.18f;
+        float x = (getWidth() - total) / 2 + index * (w + gap), y = getHeight() * 0.18f;
         return new RectF(x, y, x + w, y + h);
     }
     private String barLabel(int i) {
@@ -1268,9 +1285,11 @@ final class TouchPad extends View {
                     cfg.grid = !cfg.grid;
                     break;
                 case BAR_RESET:
-                    cfg.resetLayout();
+                    if (cfg.optional().hudAdjustmentEditing()) cfg.optional().resetHudLayout(cfg.place);
+                    else cfg.resetLayout();
                     break;
                 default:
+                    cfg.optional().hudAdjustmentEditing(false);
                     editing = false;
                     selected = null;
                     host.editDone();
@@ -1537,7 +1556,9 @@ final class TouchPad extends View {
         barText.setTextSize(getHeight() * 0.03f);
         barText.setColor(Glyphs.CREAM);
         String hint = this.hint != null ? this.hint
-                : selected == null ? "Drag a control to move it; tap it to choose it, then Edit for its size and look."
+                : selected == null ? (cfg.optional().hudAdjustmentEditing()
+                        ? "Drag a HUD frame to move it; Reset restores the game positions."
+                        : "Drag a control to move it; tap it to choose it, then Edit for its size and look.")
                                    : "Chosen: " + label(selected);
         rect.set(barItem(0).left, barItem(0).bottom, barItem(BAR_ITEMS - 1).right, barItem(0).bottom + getHeight() * 0.06f);
         c.drawText(hint, rect.centerX(), rect.centerY() + getHeight() * 0.012f, barText);

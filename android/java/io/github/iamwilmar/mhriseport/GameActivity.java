@@ -563,9 +563,11 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
     }
 
     void startEditing() {
-        pad.releaseAll();
-        pad.editing = true;
-        pad.invalidate();
+        pad.startEditing(false);
+    }
+
+    void startHudEditing() {
+        if (controls.optional().hudAdjustmentAvailable()) pad.startEditing(true);
     }
 
     // ---- TouchPad.Host ----
@@ -782,7 +784,7 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
                 else if (request == IMPORT_SHADERS) done = "Shader pack added: " + ShaderPack.install(getContentResolver(), uri, data);
                 else if (request == IMPORT_DRIVER) done = "Driver added: " + Drivers.unpack(this, uri) + ". Choose it in the list to use it.";
                 else done = "Lossless.dll imported (" + Drivers.importDll(this, uri, data) + "). It's used from the next start.";
-            } catch (PcPak.Unknown e) {
+            } catch (PcModConversion.Unknown e) {
                 runOnUiThread(() -> new SettingsMenu(this, controls).askPakKind(uri));
                 return;
             } catch (java.io.IOException | RuntimeException e) {

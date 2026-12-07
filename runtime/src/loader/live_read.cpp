@@ -507,9 +507,25 @@ uintptr_t method_argument(lua_State *L, ReadFrame &f, int index,
   if (lua_isnil(L, index))
     return 0;
   if (auto *o = static_cast<Object *>(luaL_testudata(L, index, object_mt))) {
-    if (!isa(f.db, o->type, expected))
+    if (isa(f.db, o->type, expected))
+      return o->address;
+    auto source = value_kind(f.db, o->type);
+    if (source < ValueKind::I8 || source > ValueKind::F64 ||
+        kind < ValueKind::I8 || kind > ValueKind::F64)
       throw std::runtime_error("Incompatible managed argument");
-    return o->address;
+    auto bytes = boxed_payload(f, o->address, o->type);
+    // Reuse the Lua number path so boxed conversions keep its integer and range checks.
+    if (source == ValueKind::U64 && (kind == ValueKind::F32 || kind == ValueKind::F64))
+      lua_pushnumber(L, static_cast<lua_Number>(read<uint64_t>(bytes, 0)));
+    else {
+      if (source == ValueKind::U64 && kind != ValueKind::U64 &&
+          read<uint64_t>(bytes, 0) > uint64_t(std::numeric_limits<lua_Integer>::max()))
+        throw std::runtime_error("Integer outside game type range");
+      read_scalar(L, source, bytes);
+    }
+    auto result = method_argument(L, f, lua_gettop(L), expected, materialize);
+    lua_pop(L, 1);
+    return result;
   }
   if (kind == ValueKind::String && lua_type(L, index) == LUA_TSTRING)
     return materialize ? managed_string(L, f, index) : 0;

@@ -1177,12 +1177,20 @@ final class SettingsMenu implements RiseOptionalModules.Menu {
                 tr("A short tap on a stick, without moving it, presses it (L3 left, R3 right). Their own buttons are there too.", "轻点未移动的左、右摇杆可分别触发 L3、R3，也可使用独立按键。"),
                 () -> cfg.stickPress ? 1 : 0, v -> cfg.stickPress = v != 0);
         action(tr("Edit layout", "编辑布局"),
-                tr("Drag controls, the quest map, item bar or its separate action prompt. Reset restores their original positions.",
-                        "拖动控件、任务小地图、道具袋或独立的道具操作提示框调整位置；Reset 可恢复游戏原位置。顶部可调整按键大小与显示。"),
+                tr("Move and style the touch controls. HUD frames have a separate adjustment page.",
+                        "移动和设置触屏按键外观。游戏 HUD 移动框在独立的 HUD 调整页面中。"),
                 () -> {
                     dialog.dismiss();
                     activity.startEditing();
                 });
+        if (cfg.optional().hudAdjustmentAvailable())
+            action(tr("Adjust HUD", "调整 HUD"),
+                    tr("Move the map, item bar, wirebug, weapon scroll, radial menu and shortcut HUD frames separately from touch controls.",
+                            "独立移动小地图、道具袋、翔虫、技书、轮盘和快捷栏 HUD 框，不影响触屏按键布局。"),
+                    () -> {
+                        dialog.dismiss();
+                        activity.startHudEditing();
+                    });
         action(tr("Layout presets (20)", "布局预设（20 套）"),
                 tr("Save and switch between 20 independent touch layouts, including button positions, styles and pictures.",
                         "保存并切换 20 套独立触控布局，包含按键位置、外观和图片。"), this::showLayoutPresets);

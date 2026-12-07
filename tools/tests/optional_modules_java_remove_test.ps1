@@ -54,23 +54,41 @@ try {
             $sources += Join-Path $root 'modules/scene_layout/tests/RiseSceneLayoutSnapshotTest.java'
         }
         if ($scenario.name -eq 'without-all') { $sources += Join-Path $PSScriptRoot 'RiseOptionalModulesAbsentTest.java' }
+        $sources += Join-Path $PSScriptRoot 'OptionalConversionModulesTest.java'
+        if ($scenario.name -eq 'baseline') {
+            $sources += Join-Path $root 'modules/power_hud/tests/PowerHudCalculationTest.java'
+        }
         $argFile = Join-Path $caseOut 'javac.args'
         $classpath = $AndroidJar + ';' + $ArchiveJar
         $arguments = @('-encoding', 'UTF-8', '-cp', ('"' + $classpath.Replace('\', '/') + '"'), '-d', ('"' + $classes.Replace('\', '/') + '"'))
         $arguments += @($sources | ForEach-Object { '"' + $_.Replace('\', '/') + '"' })
         [IO.File]::WriteAllLines($argFile, [string[]]$arguments, $utf8)
         $watch = [Diagnostics.Stopwatch]::StartNew()
-        & $javac "@$argFile" *> (Join-Path $caseOut 'javac.log')
-        $exitCode = $LASTEXITCODE
+        $nativeErrorPreference = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'  # javac's deprecation note is stderr, not a compile failure
+            & $javac "@$argFile" *> (Join-Path $caseOut 'javac.log')
+            $exitCode = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $nativeErrorPreference
+        }
         $watch.Stop()
         $record = [ordered]@{ name = $scenario.name; excluded = @($scenario.excluded); sources = $sources.Count; compileExit = $exitCode; seconds = [Math]::Round($watch.Elapsed.TotalSeconds, 2); directory = $caseOut }
         if ($exitCode -eq 0) {
             & $java -cp ($classes + ';' + $classpath) 'io.github.iamwilmar.mhriseport.RiseHudEditorTest' *> (Join-Path $caseOut 'hud-editor.log')
             $record.hudExit = $LASTEXITCODE
         }
+        if ($exitCode -eq 0 -and $scenario.name -eq 'baseline') {
+            & $java -cp ($classes + ';' + $classpath) 'io.github.iamwilmar.mhriseport.PowerHudCalculationTest' *> (Join-Path $caseOut 'power-hud.log')
+            $record.powerHudExit = $LASTEXITCODE
+        }
         if ($exitCode -eq 0 -and $scenario.name -eq 'without-all') {
             & $java -cp ($classes + ';' + $classpath) 'io.github.iamwilmar.mhriseport.RiseOptionalModulesAbsentTest' *> (Join-Path $caseOut 'bridge.log')
             $record.bridgeExit = $LASTEXITCODE
+        }
+        if ($exitCode -eq 0) {
+            & $java -cp ($classes + ';' + $classpath) 'io.github.iamwilmar.mhriseport.OptionalConversionModulesTest' *> (Join-Path $caseOut 'conversion-modules.log')
+            $record.conversionModulesExit = $LASTEXITCODE
         }
         if ($exitCode -eq 0 -and $scenario.name -in @('without-action_bars', 'without-all')) {
             & $java -cp ($classes + ';' + $classpath) 'io.github.iamwilmar.mhriseport.ControlsActionBarsTest' '--without-action-bars' *> (Join-Path $caseOut 'action-bars.log')
@@ -89,6 +107,6 @@ try {
     $env:TEMP = $oldTemp
     $env:TMP = $oldTmp
 }
-$failed = @($results | Where-Object { $_.compileExit -ne 0 -or ($_.PSObject.Properties.Name -contains 'bridgeExit' -and $_.bridgeExit -ne 0) -or ($_.PSObject.Properties.Name -contains 'hudExit' -and $_.hudExit -ne 0) -or ($_.PSObject.Properties.Name -contains 'actionBarsExit' -and $_.actionBarsExit -ne 0) -or ($_.PSObject.Properties.Name -contains 'sceneLayoutExit' -and $_.sceneLayoutExit -ne 0) })
+$failed = @($results | Where-Object { $_.compileExit -ne 0 -or ($_.PSObject.Properties.Name -contains 'bridgeExit' -and $_.bridgeExit -ne 0) -or ($_.PSObject.Properties.Name -contains 'hudExit' -and $_.hudExit -ne 0) -or ($_.PSObject.Properties.Name -contains 'actionBarsExit' -and $_.actionBarsExit -ne 0) -or ($_.PSObject.Properties.Name -contains 'sceneLayoutExit' -and $_.sceneLayoutExit -ne 0) -or ($_.PSObject.Properties.Name -contains 'conversionModulesExit' -and $_.conversionModulesExit -ne 0) -or ($_.PSObject.Properties.Name -contains 'powerHudExit' -and $_.powerHudExit -ne 0) })
 if ($failed.Count -gt 0) { throw ('Optional module removal checks failed: ' + (($failed | ForEach-Object { $_.name }) -join ', ')) }
 Write-Output ('All ' + $results.Count + ' Java removal scenarios passed. Evidence: ' + (Join-Path $Out 'results.json'))

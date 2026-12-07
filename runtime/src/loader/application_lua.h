@@ -8,6 +8,9 @@ namespace rise {
 struct Tdb;
 }
 namespace mod_lua {
+inline constexpr char reframework_reference[] =
+    "REFramework Lua compatibility (partial Android implementation); upstream reference: "
+    "nightly-01466, 898a2848404dd38e103099e07f9bd23300672d5d (2026-12-03)\n";
 std::recursive_mutex &lua_mutex();
 void open_events(lua_State *);
 bool install_app_entries(const Module &, rise::Tdb &);

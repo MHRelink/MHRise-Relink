@@ -1,10 +1,7 @@
 -- Run as an autorun script in a Lua-enabled Android build, including after reload.
-for _, name in ipairs({"NotoSansJP-Regular.otf", "NotoSansKR-Regular.otf",
-                       "NotoSansTC-Regular.otf", "NotoSansSC-Regular.otf"}) do
-    assert(imgui.load_font(name, 19, {0x0020, 0x00ff, 0}) == nil,
-           "The shared system font must keep its nil fallback handle")
-end
-log.info("imgui startup: font fallback passed")
+assert(imgui.load_font("__missing_font_test__.otf", 19, {0x0020, 0x00ff, 0}) == nil,
+       "A missing MOD font must keep its nil fallback handle")
+log.info("imgui startup: missing-font fallback passed")
 
 local checked_guard = false
 re.on_pre_application_entry("UpdateBehavior", function()
@@ -25,5 +22,7 @@ re.on_frame(function()
     end
 end)
 re.on_draw_ui(function()
+    imgui.push_font(nil)
     imgui.text("Font initialization and frame drawing passed")
+    imgui.pop_font()
 end)

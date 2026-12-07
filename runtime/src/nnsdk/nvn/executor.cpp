@@ -1593,6 +1593,12 @@ private:
     // primera vez que se ven (tirones al entrar en cada zona).
     DriverPipelineCache driver_cache_;
     VkPipeline bound_graphics_ = VK_NULL_HANDLE;  // el enlazado en cmd_
+    VkPipeline bound_compute_ = VK_NULL_HANDLE;
+    void bind_compute_pipeline(VkPipeline pipeline) {
+        if (pipeline == bound_compute_) return;
+        vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+        bound_compute_ = pipeline;
+    }
     struct DynamicState {
         VkViewport viewport;
         VkRect2D scissor;
@@ -1659,6 +1665,9 @@ private:
     Staging::Alloc graphics_c0_{};
     VkDeviceSize graphics_c0_valid_ = 0;
     Staging::Alloc graphics_c0(VkDeviceSize size, VkDeviceSize alignment);
+    Staging::Alloc graphics_c2_[kStages]{};
+    VkDeviceSize graphics_c2_valid_[kStages]{};
+    Staging::Alloc graphics_c2(int stage, VkDeviceSize size, VkDeviceSize alignment);
     void wait_slot(InFlight& f);
     void wait_all();
     void finish(bool wait);
@@ -1856,7 +1865,7 @@ private:
     struct HandleTable {
         uintptr_t address = 0;
         uint32_t count = 0, shift = 0, mask = 0, fixed = 0, left = 0;
-        uint64_t pool_epoch = 0;
+        uint64_t pool_epoch = 0, words_hash = 0;
         std::vector<uint64_t> pages;
         std::vector<HandleRun> runs;
     };
@@ -1865,7 +1874,7 @@ private:
     std::shared_ptr<const std::vector<ResourceRef<Sampler>>> handle_samplers_;
     uint64_t handle_pool_epoch_ = 0;
     std::vector<std::pair<size_t, size_t>> handle_changes_;
-    const std::vector<HandleRun>* handle_runs(uintptr_t address, uint32_t count, const Resource& r);
+    const std::vector<HandleRun>* handle_runs(uintptr_t address, uint32_t count, const Resource& r, uint64_t* words_hash = nullptr);
     std::map<std::vector<uint64_t>, VkDescriptorSetLayout> bindless_layouts_;  // (binding, count, etapa) de cada array
     bool bindless_ = true;        // <datos>/no_bindless: los handles de los uniform buffers con la de reserva, como antes
     bool sampler_compare_af_ = false, sampler_game_af_ = false;
@@ -1994,8 +2003,9 @@ private:
     // Set 1 enlazado en cmd_ (y con qué layout) y el layout del último set 0: enlazar el set 0 con el mismo layout que el
     // anterior no toca el 1 (reglas de compatibilidad de Vulkan), así que el mismo set 1 no se vuelve a enlazar. begin() lo
     // olvida (command buffer nuevo).
-    VkDescriptorSet bound_set1_ = VK_NULL_HANDLE;
+    VkDescriptorSet bound_set0_ = VK_NULL_HANDLE, bound_set1_ = VK_NULL_HANDLE;
     VkPipelineLayout bound_set1_layout_ = VK_NULL_HANDLE, bound_set0_layout_ = VK_NULL_HANDLE;
+    std::vector<uint32_t> bound_set0_offsets_;
     uint64_t prof_copied_bytes_ = 0;
     // DEPURACIÓN (perfil): bytes copiados por (dirección, tamaño, si es SSBO y la etapa), para ver qué rangos pesan.
     std::unordered_map<uint64_t, std::pair<uint64_t, uint64_t>> prof_copied_ranges_;  // clave -> (bytes, veces)
@@ -2249,7 +2259,7 @@ private:
     // bloque de 8 MB de la dirección y sigue 24 MB (o hasta el final del pool): todos los de un bloque la comparten.
     static constexpr uint64_t kIndexWindowAlign = 8ull << 20, kIndexWindow = 24ull << 20;
     bool index_window(uint64_t address, uint64_t* base, uint64_t* size);
-    // El memory pool que contiene address: [start, start + size). Cada multi-draw lo buscaba dos veces recorriendo
+    // El memory pool que contiene address: [start, start + size). Cada multi-draw lo buscaba varias veces recorriendo
     // g_memory_pools entero (con su mutex; MH Rise reparte sus mallas en decenas de pools de 4 MB, y casi todos sus draws
     // son multi-draw). Los últimos encontrados se recuerdan mientras no se cree ni se destruya ningún pool
     // (Objects::generation). <datos>/no_pool_memo (en vivo): se recorre siempre, como antes.
@@ -2257,10 +2267,10 @@ private:
     struct PoolMemo {
         uint64_t start = 0, size = 0;
     };
-    static constexpr int kPoolMemo = 8;
+    static constexpr int kPoolMemo = 32;
     PoolMemo pool_memo_[kPoolMemo];
     uint64_t pool_memo_generation_ = ~0ull;
-    int pool_memo_next_ = 0;
+    int pool_memo_next_ = 0, pool_memo_last_ = 0;
     void reap_mirrors();
     // Cuántos overlays tocan cada bloque de 64 KB (por hash: una colisión solo hace mirar el mapa). Casi todas las
     // búsquedas fallan, y así se descartan sin recorrer el mapa. Todo cambio de overlays_ pasa por aquí.
@@ -2865,8 +2875,10 @@ void Executor::begin() {
     cmd_ = f.cmd;
     submit_draws_ = draws_;
     bound_graphics_ = VK_NULL_HANDLE;  // un command buffer nuevo no tiene nada enlazado
-    bound_set1_ = VK_NULL_HANDLE;
+    bound_compute_ = VK_NULL_HANDLE;
+    bound_set0_ = bound_set1_ = VK_NULL_HANDLE;
     bound_set1_layout_ = bound_set0_layout_ = VK_NULL_HANDLE;
+    bound_set0_offsets_.clear();
     dynamic_valid_ = false;
     memset(bound_vb_buf_, 0, sizeof bound_vb_buf_);
     bound_index_ = VK_NULL_HANDLE;
@@ -2875,6 +2887,7 @@ void Executor::begin() {
     // under the executor lock, so none starts with one of them after this)
     if (pipeline_jobs_live_.load(std::memory_order_acquire) == 0) destroy_retired_modules();
     graphics_c0_valid_ = 0;
+    memset(graphics_c2_valid_, 0, sizeof graphics_c2_valid_);
     staging_ = &f.staging;
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -3970,16 +3983,23 @@ void Executor::apply(const Command& c) {
                     }
                 }
             } else if constexpr (std::is_same_v<T, cmd::BindTexture>) {
-                StageBindings& b = st_.bindings[static_cast<int>(from_nvn_stage(v.stage))];
+                const auto stage = static_cast<int>(from_nvn_stage(v.stage));
+                StageBindings& b = st_.bindings[stage];
                 if (v.index >= kMaxTextures) {
                 } else if (v.combined && separate_tables_) {
+                    if (b.combined_textures[v.index] != v.handle) graphics_c2_valid_[stage] = 0;
                     b.combined_textures[v.index] = v.handle;  // la tabla baja de c2 (StageBindings::combined_textures)
                 } else {
+                    if (b.textures[v.index] != v.handle) graphics_c2_valid_[stage] = 0;
                     b.textures[v.index] = v.handle, b.combined[v.index] = v.combined;
                 }
             } else if constexpr (std::is_same_v<T, cmd::BindSampler>) {
-                StageBindings& b = st_.bindings[static_cast<int>(from_nvn_stage(v.stage))];
-                if (v.index < kMaxTextures) b.samplers[v.index] = v.handle;
+                const auto stage = static_cast<int>(from_nvn_stage(v.stage));
+                StageBindings& b = st_.bindings[stage];
+                if (v.index < kMaxTextures) {
+                    if (b.samplers[v.index] != v.handle) graphics_c2_valid_[stage] = 0;
+                    b.samplers[v.index] = v.handle;
+                }
             } else if constexpr (std::is_same_v<T, BlendState>) {
                 st_.blend[v.target & 7] = v;
             } else if constexpr (std::is_same_v<T, ColorState>) {
@@ -4639,7 +4659,7 @@ bool Executor::astc_gpu_encode(const LevelLayout& lv, bcn::Kind kind, const uint
     const uint32_t gx = std::min<uint32_t>(groups, 65535), gy = (groups + gx - 1) / gx;
     const uint32_t params[3] = {lv.width_blocks, lv.height_blocks, gx};
     note_gpu_work();
-    vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, astc_pipeline_);
+    bind_compute_pipeline(astc_pipeline_);
     vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, astc_layout_, 0, 1, &set, 0, nullptr);
     vkCmdPushConstants(cmd_, astc_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof params, params);
     vkCmdDispatch(cmd_, gx, gy, 1);
@@ -4768,7 +4788,7 @@ bool Executor::gpu_unswizzle(const LevelLayout& lv, uint32_t bpb, const uint8_t*
     const uint32_t gx = std::min<uint32_t>(groups, 65535), gy = (groups + gx - 1) / gx;
     const uint32_t params[9] = {row_bytes / 16, rows, lv.height_blocks, bh, bd, block_size, block_row_size, slice_size, gx};
     note_gpu_work();
-    vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, unswizzle_pipeline_);
+    bind_compute_pipeline(unswizzle_pipeline_);
     vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, unswizzle_layout_, 0, 1, &set, 0, nullptr);
     vkCmdPushConstants(cmd_, unswizzle_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof params, params);
     vkCmdDispatch(cmd_, gx, gy, 1);
@@ -4787,7 +4807,7 @@ bool Executor::bc_gpu_decode(const Texture& t, const LevelLayout& lv, VkBuffer b
     const uint32_t per_chunk = static_cast<uint32_t>(std::max<size_t>(1, kStagingChunk / std::max<size_t>(pitch * 4, 1)));
     LoadTimer timer(*this, kLdDeswizzle, size_t{lv.width} * lv.height * 4);
     note_gpu_work();
-    vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, bc_pipeline_);
+    bind_compute_pipeline(bc_pipeline_);
     bool any = false;
     for (uint32_t z = 0; z < std::max(lv.depth, 1u); z++) {
         for (uint32_t by = 0; by < lv.height_blocks; by += per_chunk) {
@@ -5036,9 +5056,11 @@ void Executor::upload(Texture& t) {
         vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0,
                              nullptr, 0, nullptr);
     }
+    std::vector<VkBufferImageCopy> batch;
+    batch.reserve(regions.size());
     for (size_t k = 0; k < regions.size();) {
         size_t end = k;
-        std::vector<VkBufferImageCopy> batch;
+        batch.clear();
         while (end < regions.size() && regions[end].first == regions[k].first) batch.push_back(regions[end++].second);
         note_gpu_work();
         vkCmdCopyBufferToImage(cmd_, regions[k].first, t.image, VK_IMAGE_LAYOUT_GENERAL,
@@ -5601,7 +5623,8 @@ bool Executor::ensure_render_pass(bool full_area, const cmd::SetRenderTargets* p
     const bool merging = planned ? !same_targets(*planned, st_.rt) : merge_passes_ && run_lists_ && merge_targets(&merged);
     const cmd::SetRenderTargets& rt = planned ? *planned : merging ? merged : st_.rt;
     VkFormat formats[8] = {};
-    std::vector<VkImageView> views;
+    VkImageView views[9];
+    uint32_t view_count = 0;
     // Adjunto i (en el orden de views, que es el del render pass): textura, vista y render target (-1: profundidad).
     Texture* targets[9] = {};
     ImageViewSpec target_specs[9]{};
@@ -5619,12 +5642,12 @@ bool Executor::ensure_render_pass(bool full_area, const cmd::SetRenderTargets* p
         VkImageView iv = view(*t, v, ViewUse::Attachment, &spec);
         if (!iv) return VK_FORMAT_UNDEFINED;
         const auto count = static_cast<VkSampleCountFlagBits>(std::max(t->desc.samples, 1));
-        if (!views.empty() && samples != count) {
+        if (view_count && samples != count) {
             NVN_LOG("incompatible framebuffer sample counts: %u and %u\n", unsigned(samples), unsigned(count));
             return VK_FORMAT_UNDEFINED;
         }
-        targets[views.size()] = t, target_specs[views.size()] = spec, slots[views.size()] = slot;
-        views.push_back(iv);
+        targets[view_count] = t, target_specs[view_count] = spec, slots[view_count] = slot;
+        views[view_count++] = iv;
         const auto extent = mip_extent(*t, spec.range.baseMipLevel);
         width = std::min(width, extent.width);
         height = std::min(height, extent.height);
@@ -5643,21 +5666,25 @@ bool Executor::ensure_render_pass(bool full_area, const cmd::SetRenderTargets* p
     if (rt.depth && depth == VK_FORMAT_UNDEFINED) return false;
     if (rt.depth && std::find(frame_targets_.begin(), frame_targets_.end(), rt.depth) == frame_targets_.end())
         frame_targets_.push_back(rt.depth);
-    if (views.empty()) return false;
+    if (!view_count) return false;
     // El de LOAD/STORE: con él se crean los framebuffers y los pipelines (las cargas y guardados no cuentan para la
     // compatibilidad, así que valen para el que se empiece de verdad).
     VkRenderPass rp = render_pass(formats, static_cast<uint32_t>(rt.count), depth, samples);
     if (!rp) return false;
-    std::string fb_key = key_of(rp) + std::string(reinterpret_cast<const char*>(views.data()), views.size() * sizeof(VkImageView)) +
-                         key_of(width) + key_of(height);
+    std::string fb_key;
+    fb_key.reserve(sizeof(rp) + view_count * sizeof(VkImageView) + sizeof(width) + sizeof(height));
+    fb_key.append(reinterpret_cast<const char*>(&rp), sizeof(rp));
+    fb_key.append(reinterpret_cast<const char*>(views), view_count * sizeof(VkImageView));
+    fb_key.append(reinterpret_cast<const char*>(&width), sizeof(width));
+    fb_key.append(reinterpret_cast<const char*>(&height), sizeof(height));
     VkFramebuffer fb;
     if (auto it = framebuffers_.find(fb_key); it != framebuffers_.end()) {
         fb = it->second;
     } else {
         VkFramebufferCreateInfo fi{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
         fi.renderPass = rp;
-        fi.attachmentCount = static_cast<uint32_t>(views.size());
-        fi.pAttachments = views.data();
+        fi.attachmentCount = view_count;
+        fi.pAttachments = views;
         fi.width = width;
         fi.height = height;
         fi.layers = 1;
@@ -5672,7 +5699,7 @@ bool Executor::ensure_render_pass(bool full_area, const cmd::SetRenderTargets* p
         }
         framebuffers_[fb_key] = fb;
     }
-    const uint32_t n = static_cast<uint32_t>(views.size());
+    const uint32_t n = view_count;
     // A framebuffer binding alone transfers no ownership. Color attachment LOAD and
     // partial clears must see guest memory even on the image's first use.
     for (uint32_t i = 0; i < n; ++i) {
@@ -6798,7 +6825,7 @@ VkDescriptorSetLayout Executor::bindless_layout_locked(const nvnshader::Translat
 // Unassigned slots in an immutable pool snapshot all select the same default.
 // Keep the sampler independent: a missing image can still have a registered sampler.
 // Assigned slots are resolved live, including retirement, residency changes and feedback.
-const std::vector<Executor::HandleRun>* Executor::handle_runs(uintptr_t address, uint32_t count, const Resource& r) {
+const std::vector<Executor::HandleRun>* Executor::handle_runs(uintptr_t address, uint32_t count, const Resource& r, uint64_t* words_hash) {
     const uint32_t shift = r.size_shift;
     if (count < 32 || shift >= 16) return nullptr;
     const uint64_t span = (uint64_t{count - 1} << shift) + sizeof(uint32_t);
@@ -6819,10 +6846,12 @@ const std::vector<Executor::HandleRun>* Executor::handle_runs(uintptr_t address,
     nnsdk::watch::collect(address, span, table.pages, &handle_changes_);
     if (!handle_changes_.empty()) {
         table.runs.clear();
+        table.words_hash = 0x9E3779B97F4A7C15ull ^ count;
         uint64_t previous = ~uint64_t{0};
         for (uint32_t k = 0; k < count; ++k) {
             uint32_t word;
             memcpy(&word, reinterpret_cast<const void*>(address + (size_t{k} << shift)), sizeof(word));
+            table.words_hash = (table.words_hash ^ word) * 0x100000001B3ull + (table.words_hash >> 29);
             uint64_t identity = 0;
             if (word != UINT32_MAX) {
                 const uint32_t h = shader_handle(word, r), image = h & 0xfffff, sampler = h >> 20;
@@ -6835,6 +6864,7 @@ const std::vector<Executor::HandleRun>* Executor::handle_runs(uintptr_t address,
             previous = identity;
         }
     }
+    if (words_hash) *words_hash = table.words_hash;
     return &table.runs;
 }
 
@@ -6910,12 +6940,17 @@ VkDescriptorSet Executor::bindless_set(const ProgramStage* const* stages, VkDesc
                 if (!fast && bindless_ && u.address && u.size >= first_end) {
                     const uint64_t last = r.size_shift < 64 ? (u.size - first_end) >> r.size_shift : 0;
                     const uint32_t readable = static_cast<uint32_t>(std::min<uint64_t>(r.count, last + 1));
-                    for (uint32_t k = 0; k < readable; k++) {
-                        uint32_t word;
-                        memcpy(&word, reinterpret_cast<const void*>(u.address + r.cbuf_offset + (uint64_t{k} << (r.size_shift & 63))),
-                               sizeof word);
-                        mix(word);
+                    uint64_t words_hash = 0x9E3779B97F4A7C15ull ^ readable;
+                    // The watcher validates every word, including handles collapsed to the default descriptor.
+                    if (!handle_runs(u.address + r.cbuf_offset, readable, r, &words_hash)) {
+                        for (uint32_t k = 0; k < readable; k++) {
+                            uint32_t word;
+                            memcpy(&word, reinterpret_cast<const void*>(u.address + r.cbuf_offset + (uint64_t{k} << (r.size_shift & 63))),
+                                   sizeof word);
+                            words_hash = (words_hash ^ word) * 0x100000001B3ull + (words_hash >> 29);
+                        }
                     }
+                    mix(words_hash);
                 }
             }
         }
@@ -7988,6 +8023,31 @@ Staging::Alloc Executor::graphics_c0(VkDeviceSize size, VkDeviceSize alignment) 
     return alloc;
 }
 
+// Handle changes and size growth keep earlier draws' staging snapshots immutable.
+Staging::Alloc Executor::graphics_c2(int stage, VkDeviceSize size, VkDeviceSize alignment) {
+    if (size <= graphics_c2_valid_[stage]) return graphics_c2_[stage];
+    auto alloc = staging_->alloc(size, alignment);
+    if (!alloc.data) return alloc;
+    memset(alloc.data, 0, size);
+    const StageBindings& b = st_.bindings[stage];
+    for (int k = 0; k < kMaxTextures; k++) {
+        const uint32_t tex = static_cast<uint32_t>(b.textures[k]);
+        const uint32_t smp = static_cast<uint32_t>(b.samplers[k]);
+        if (kTextureHandleBase + 8 * k + 4 <= size)
+            memcpy(alloc.data + kTextureHandleBase + 8 * k, &tex, 4);
+        if (kSamplerHandleBase + 8 * k + 4 <= size)
+            memcpy(alloc.data + kSamplerHandleBase + 8 * k, &smp, 4);
+        if (const uint64_t c = b.combined_textures[k]; c && separate_tables_ && kLowTextureHandleBase + 8 * k + 4 <= size) {
+            const uint32_t word = handle_texture_id(c) | handle_sampler_id(c) << 20;
+            memcpy(alloc.data + kLowTextureHandleBase + 8 * k, &word, 4);
+        }
+    }
+    graphics_c2_[stage] = alloc;
+    graphics_c2_valid_[stage] = size;
+    prof_copied_bytes_ += size;
+    return alloc;
+}
+
 bool Executor::pending_shaders_ready() {
     auto recurring = [&](const Texture* t) {
         if (!t) return true;
@@ -8688,7 +8748,6 @@ void Executor::draw(const cmd::Draw& in) {
     images.reserve(std::max<size_t>(textures.size(), kStages * (kMaxTextures + kMaxImages)) + kStages * 8);
     const VkDeviceSize ubo_align = std::max<VkDeviceSize>(context.props.limits.minUniformBufferOffsetAlignment, 16);
     const VkDeviceSize ssbo_align = std::max<VkDeviceSize>(context.props.limits.minStorageBufferOffsetAlignment, 16);
-    uint8_t handles_cbuf[0x700];
     for (int s = 0; s < kStages; s++) {
         if (!st_.stages[s]) continue;
         for (const Resource& r : st_.stages[s]->shader.resources) {
@@ -8725,22 +8784,7 @@ void Executor::draw(const cmd::Draw& in) {
                     // c2 leído como datos: algunos shaders comprueban o combinan los handles (textura en
                     // 0x168 + 8·i, sampler separado en 0x568 + 8·i, y los combinan con OR). Con ceros
                     // tomaban el camino "sin textura" y el material salía negro.
-                    memset(handles_cbuf, 0, sizeof handles_cbuf);
-                    const StageBindings& sbind = st_.bindings[s];
-                    for (int k = 0; k < kMaxTextures; k++) {
-                        const uint32_t tex = static_cast<uint32_t>(sbind.textures[k]);
-                        const uint32_t smp = static_cast<uint32_t>(sbind.samplers[k]);
-                        if (kTextureHandleBase + 8 * k + 4 <= sizeof handles_cbuf)
-                            memcpy(handles_cbuf + kTextureHandleBase + 8 * k, &tex, 4);
-                        if (kSamplerHandleBase + 8 * k + 4 <= sizeof handles_cbuf)
-                            memcpy(handles_cbuf + kSamplerHandleBase + 8 * k, &smp, 4);
-                        if (const uint64_t c = sbind.combined_textures[k]; c && separate_tables_) {  // la tabla baja
-                            const uint32_t word = handle_texture_id(c) | handle_sampler_id(c) << 20;
-                            memcpy(handles_cbuf + kLowTextureHandleBase + 8 * k, &word, 4);
-                        }
-                    }
-                    src = handles_cbuf;
-                    range.size = sizeof handles_cbuf;
+                    range.size = 0x700;
                 }
                 if (r.cbuf_index == 0) range.size = kGraphicsDriverSize;
             }
@@ -8754,7 +8798,8 @@ void Executor::draw(const cmd::Draw& in) {
             }
             VkDeviceSize ov_offset = 0;
             const bool driver_c0 = r.kind == Resource::UniformBuffer && r.cbuf_index == 0;
-            const bool from_game = !driver_c0 && src == reinterpret_cast<const void*>(range.address) && range.size;
+            const bool driver_c2 = r.kind == Resource::UniformBuffer && r.cbuf_index == kTextureHandleBank;
+            const bool from_game = !driver_c0 && !driver_c2 && src == reinterpret_cast<const void*>(range.address) && range.size;
             if (vigilar_nan_ && from_game && r.kind == Resource::StorageBuffer && r.is_written) {  // DEPURACIÓN
                 const ProgramStage* vsp = st_.stages[static_cast<int>(Stage::Vertex)];
                 const ProgramStage* fsp = st_.stages[static_cast<int>(Stage::Fragment)];
@@ -8786,6 +8831,10 @@ void Executor::draw(const cmd::Draw& in) {
                                     : nullptr;
             if (driver_c0) {
                 auto a = graphics_c0(size, ubo_align);
+                if (!a.data) return;
+                push_buffer(a.buffer, a.offset, size);
+            } else if (driver_c2) {
+                auto a = graphics_c2(s, size, ubo_align);
                 if (!a.data) return;
                 push_buffer(a.buffer, a.offset, size);
             } else if (ov) {
@@ -8909,9 +8958,14 @@ void Executor::draw(const cmd::Draw& in) {
     const auto bind_t0 = prof_now();
     // Con otro layout que el del set 0 anterior, el set 1 enlazado puede quedar invalidado: se vuelve a enlazar.
     if (l.pipeline != bound_set0_layout_) bound_set1_ = VK_NULL_HANDLE;
-    vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, l.pipeline, 0, 1, &set,
-                            static_cast<uint32_t>(dynamic_offsets.size()), dynamic_offsets.data());
-    bound_set0_layout_ = l.pipeline;
+    // The set's buffers can stay the same while its dynamic offsets change.
+    if (set != bound_set0_ || l.pipeline != bound_set0_layout_ || dynamic_offsets != bound_set0_offsets_) {
+        vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, l.pipeline, 0, 1, &set,
+                                static_cast<uint32_t>(dynamic_offsets.size()), dynamic_offsets.data());
+        bound_set0_ = set;
+        bound_set0_layout_ = l.pipeline;
+        bound_set0_offsets_ = dynamic_offsets;
+    }
     if (bindless) {  // tras el set 0: enlazar el 0 con otro layout invalida el 1
         if (skip_set1_ && bindless == bound_set1_ && l.pipeline == bound_set1_layout_) {
             if (prof_timing_) fine_.set1_skipped++;
@@ -9634,14 +9688,26 @@ void Executor::preload_mirrors() {
 bool Executor::pool_range(uint64_t address, uint64_t* start, uint64_t* size) {
     const bool memo = !NVN_FLAG("no_pool_memo");
     const uint64_t generation = g_memory_pools.generation();  // antes de recorrer: lo que cambie durante, invalida el memo
-    if (memo && generation == pool_memo_generation_)
-        for (const PoolMemo& m : pool_memo_)
+    if (memo && generation == pool_memo_generation_) {
+        const PoolMemo& last = pool_memo_[pool_memo_last_];
+        if (last.size && address >= last.start && address < last.start + last.size) {
+            if (prof_timing_) fine_.pool_memo++;
+            *start = last.start;
+            *size = last.size;
+            return true;
+        }
+        for (int k = 0; k < kPoolMemo; k++) {
+            if (k == pool_memo_last_) continue;
+            const PoolMemo& m = pool_memo_[k];
             if (m.size && address >= m.start && address < m.start + m.size) {
                 if (prof_timing_) fine_.pool_memo++;
                 *start = m.start;
                 *size = m.size;
+                pool_memo_last_ = k;
                 return true;
             }
+        }
+    }
     if (prof_timing_) fine_.pool_scans++;
     bool found = false;
     g_memory_pools.find_if([&](const void*, const MemoryPool& pool) {
@@ -9657,9 +9723,10 @@ bool Executor::pool_range(uint64_t address, uint64_t* start, uint64_t* size) {
     if (generation != pool_memo_generation_) {
         for (PoolMemo& m : pool_memo_) m = {};
         pool_memo_generation_ = generation;
-        pool_memo_next_ = 0;
+        pool_memo_next_ = pool_memo_last_ = 0;
     }
     pool_memo_[pool_memo_next_] = {*start, *size};
+    pool_memo_last_ = pool_memo_next_;
     pool_memo_next_ = (pool_memo_next_ + 1) % kPoolMemo;
     return true;
 }
@@ -9828,10 +9895,21 @@ bool Executor::gather_overlays(uint64_t address, uint64_t size, VkBuffer* buffer
     job.address = address;
     job.size = size;
     if (!gather_collect(address, size, job.parts)) return true;
+    if (auto it = gather_snapshots_.find({address, size}); it != gather_snapshots_.end()) {
+        if (gather_snapshot_current(it->second, job)) {
+            *buffer = it->second.al.buffer;
+            *offset = it->second.al.offset;
+            if (host) *host = it->second.al.data;
+            return true;
+        }
+        gather_snapshots_.erase(it);
+    }
     job.al = alloc_read_snapshot(address, size);
     if (!job.al.data) return false;
     {
         std::lock_guard lock(wb_mutex_);
+        job.keep = nnsdk::watch::watchable(address, size);
+        if (job.keep) nnsdk::watch::collect(address, size, job.pages, nullptr);
         memcpy(job.al.data, reinterpret_cast<const void*>(address), size);
     }
     split_why_ = "mixed CPU/GPU buffer snapshot";
@@ -9841,6 +9919,13 @@ bool Executor::gather_overlays(uint64_t address, uint64_t size, VkBuffer* buffer
     *buffer = job.al.buffer;
     *offset = job.al.offset;
     if (host) *host = job.al.data;
+    if (job.keep) {
+        GatherSnapshot& snap = gather_snapshots_[{address, size}];
+        snap.al = job.al;
+        snap.pages = std::move(job.pages);
+        snap.parts.clear();
+        for (const GatherPart& p : job.parts) snap.parts.push_back({p.address, p.revision});
+    }
     return true;
 }
 
@@ -10903,7 +10988,8 @@ void Executor::dispatch(const cmd::Dispatch& v) {
         }
     }
 
-    std::vector<BoundImage> textures;
+    static std::vector<BoundImage> textures;
+    textures.clear();
     AccessScope dispatch_access{VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0};
     for (const Resource& r : cs->shader.resources) {
         dispatch_access.access |= r.kind == Resource::UniformBuffer ? VK_ACCESS_UNIFORM_READ_BIT : VK_ACCESS_SHADER_READ_BIT;
@@ -10958,9 +11044,12 @@ void Executor::dispatch(const cmd::Dispatch& v) {
     std::vector<Writeback> writebacks;
     VkDescriptorSet set = descriptor_set(l.set);
     if (!set) return skipped("sin descriptor set");
-    std::vector<VkWriteDescriptorSet> writes;
-    std::vector<VkDescriptorBufferInfo> buffers;
-    std::vector<VkDescriptorImageInfo> images;
+    static std::vector<VkWriteDescriptorSet> writes;
+    static std::vector<VkDescriptorBufferInfo> buffers;
+    static std::vector<VkDescriptorImageInfo> images;
+    writes.clear();
+    buffers.clear();
+    images.clear();
     buffers.reserve(cs->shader.resources.size());
     images.reserve(cs->shader.resources.size());
     const VkPhysicalDeviceLimits& limits = vk()->props.limits;
@@ -11127,7 +11216,7 @@ void Executor::dispatch(const cmd::Dispatch& v) {
     }
     // This and the post-dispatch barrier form ALL -> COMPUTE -> ALL, including after a fragment-only NVN barrier.
     sync_memory(cmd_, prior_writes, dispatch_access);
-    vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, p);
+    bind_compute_pipeline(p);
     vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, l.pipeline, 0, 1, &set, 0, nullptr);
     if (bindless) vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, l.pipeline, nvnshader::kBindlessSet, 1, &bindless, 0, nullptr);
     prof_gpu_mark("compute");

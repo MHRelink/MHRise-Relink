@@ -37,9 +37,15 @@ public final class RiseBowStickXTest {
     private static void input() {
         RiseBowStickX bow = new RiseBowStickX();
         bow.load(null);
-        bow.settings(null, 5);
         int state = STATE | RiseGameState.BOW_CHARGE_X;
-        equal(Controls.X, bow.stickButtons(true, state, true, 1, 0, 0), "module is active without settings or preferences");
+        check(bow.isEnabled(), "module remains enabled by default for existing installs");
+        equal(Controls.X, bow.stickButtons(true, state, true, 1, 0, 0), "module is active by default without preferences");
+        bow.setEnabled(false);
+        check(!bow.isEnabled(), "module switch disables left-stick bow charge");
+        for (int mode : MODES)
+            equal(0, bow.stickButtons(true, STATE | mode, true, 1, 0, 0), "disabled module adds no charge input");
+        bow.setEnabled(true);
+        check(bow.isEnabled(), "module switch re-enables left-stick bow charge");
         for (int i = 0; i < MODES.length; i++) {
             int selected = STATE | MODES[i];
             equal(BUTTONS[i], bow.stickButtons(true, selected, true, 1, 0, 0), "uses the game's selected charge key");

@@ -27,7 +27,7 @@ public final class LooseModImportTest {
                 System.out.println("Rejected " + archive.getName() + ": " + error.getMessage());
             }
         }
-        PcLooseMod.prepareSlots(data);
+        ModPakSlots.prepareForLaunch(data);
         List<ModFiles.Mod> mods = ModFiles.list(data);
         long expected = java.util.Arrays.stream(args)
                             .skip(1)
@@ -39,10 +39,10 @@ public final class LooseModImportTest {
             ModFiles.Mod first = mods.get(0);
             if (!ModFiles.setOn(first, false))
                 throw new AssertionError("Disable failed");
-            PcLooseMod.prepareSlots(data);
+            ModPakSlots.prepareForLaunch(data);
             if (!ModFiles.setOn(first, true))
                 throw new AssertionError("Enable failed");
-            PcLooseMod.prepareSlots(data);
+            ModPakSlots.prepareForLaunch(data);
         }
     }
 }

@@ -417,17 +417,15 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
     case IR::Opcode::BitwiseOr32: {
         // Un operando inmediato: el sampler fijo que el compilador ORea al índice de textura leído del cbuf. Sin esto la
         // búsqueda seguía por debajo del OR y el inmediato se perdía (y con él el sampler).
-        if (host_info.bindless_cbuf_arrays) {
-            for (size_t k = 0; k < 2; ++k) {
-                if (!inst->Arg(k).IsImmediate() || inst->Arg(1 - k).IsImmediate()) {
-                    continue;
-                }
-                std::optional other{TrackCached(inst->Arg(1 - k), env, host_info, block)};
-                if (other) {
-                    other->or_imm |= inst->Arg(k).U32();
-                }
-                return other;
+        for (size_t k = 0; k < 2; ++k) {
+            if (!inst->Arg(k).IsImmediate() || inst->Arg(1 - k).IsImmediate()) {
+                continue;
             }
+            std::optional other{TrackCached(inst->Arg(1 - k), env, host_info, block)};
+            if (other) {
+                other->or_imm |= inst->Arg(k).U32();
+            }
+            return other;
         }
         std::optional lhs{TrackCached(inst->Arg(0), env, host_info, block)};
         std::optional rhs{TrackCached(inst->Arg(1), env, host_info, block)};

@@ -327,7 +327,8 @@ Settings → **Saves** handles the save in the data folder's `save/`, which is i
   When the imported save has its own hunter list (`data00-1.bin`), the old save's other hunter slots go as well.
 - **Export for Steam**: the save converted to the PC version's, photos included, in `win64_save/`, to copy into Steam's
   `...\1446780\remote\win64_save` (with the game closed, and Steam Cloud off for it, or it may bring the old one back).
-  It's encrypted for the account under **Steam account**.
+  It's encrypted for the account under **Steam account**. If no Steam save is available as a template, the converter adds
+  the PC/Steam default system and hunter-slot structures before writing the export.
 - **Steam account → Set from a Steam save**: the PC version encrypts saves with a key that comes from the Steam ID, and
   that key can only be found from a save the game encrypted for the account. So the port learns it (and the PC
   version's layout, to fill) from any Steam save it opens: this row, an import or a convert. Nothing is imported here.
@@ -335,6 +336,10 @@ Settings → **Saves** handles the save in the data folder's `save/`, which is i
   then pick that save here. Until an account is set, the Steam export comes out unencrypted, for a save editor such as
   [ree-save-editor](https://github.com/kvasszn/ree-save-editor) to encrypt.
 - **Convert a save**: the same conversions into a zip, without touching the port's save.
+
+The PC resource converter and the Steam-only save defaults are separate optional source modules (`modules/pc_mod_conversion`
+and `modules/steam_save_defaults`). Removing either leaves the base mod importer or save conversion buildable; the related
+specialized conversion then reports the missing module or omits those PC-only defaults.
 
 The two versions don't have quite the same fields, and the game lays its data out counting from the start of the file,
 which isn't the same on each, so a converted save is rebuilt rather than copied: the other platform's save gives the
@@ -409,18 +414,31 @@ hotkey sets another, up to three buttons) and the **MOD** touch control, which s
 layout moves it, changes its look or hides it like any other control); Debug → **Lua / TDB** shows what the scripts did at start-up. This is
 [yun-wulian](https://github.com/yun-wulian)'s work (see Credits).
 
-The imgui table has REFramework's whole list of widgets except its draw lists, font loading and ImGuizmo (tables,
+This is an Android compatibility implementation of selected Lua APIs. It does not embed the Windows
+`dinput8.dll` or claim the complete upstream plugin API. The December 7, 2026 update was checked against
+REFramework nightly 01466 (`898a2848404dd38e103099e07f9bd23300672d5d`); Debug → **Lua / TDB** shows this
+reference separately from the Android implementation. See [the compatibility update](docs/reframework-compatibility.md)
+for the implemented changes, checks and platform limits.
+
+The imgui table has REFramework's whole list of widgets except its draw lists and ImGuizmo (tables,
 menus, child windows, list boxes, color edits, drag_float2-4, scrolling, style colors…). A call a script makes that
 isn't here yet does nothing instead of stopping the script, and the log and Lua / TDB name it once, with the script
 and line: that list is what to add next. Debug → **Object Explorer** (`object_explorer` in mhr.ini) adds REFramework's
 explorer to the MOD UI, for writing scripts: search the game's types by name, see their fields (with offsets) and
 methods, open a manager's instance and read its fields live, and call its getters.
 
+`imgui.load_font` loads a MOD's OTF/TTF from `reframework/fonts`, applies its requested glyph ranges, and the
+corresponding `push_font` / `pop_font` calls select it in the Android UI. The converter keeps these files with the
+MOD's scripts and data.
+
 Overlay mods made for **REFramework D2D** (cursey's [reframework-d2d](https://github.com/cursey/reframework-d2d) plugin,
 MIT) work too: its `d2d` Lua API (`register`, text and `Font`/`measure`, rectangles, rounded rectangles, quads,
 lines, circles and ovals, pies and rings, `Image` from a mod's `reframework/images`, `surface_size`) is written again
-here on the MOD UI's overlay, so the plugin's Windows DLL isn't needed (an import skips it). Text uses the MOD UI's
-font at the size asked; a font file a mod brings isn't loaded.
+here on the MOD UI's overlay, so the plugin's Windows DLL isn't needed for mods that use this API. D2D text uses the
+Android Noto/Roboto substitute for Windows font-family names; `Font.new(file, family, size, ...)` loads the named
+OTF/TTF from an enabled mod's `reframework/fonts` and uses it for drawing and measurement. `imgui.load_font` also
+loads MOD OTF/TTF files for ImGui windows. Native Windows `.dll` plugins are identified as unsupported because their
+x64 Windows code cannot run in the Android process; an archive without portable scripts needs a separate Android port.
 
 ### Cheats
 

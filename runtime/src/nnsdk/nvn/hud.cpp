@@ -29,6 +29,9 @@
 #if __has_include("performance_hud/performance_hud.h")
 #include "performance_hud/performance_hud.h"
 #endif
+#if __has_include("power_hud/power_hud.h")
+#include "power_hud/power_hud.h"
+#endif
 
 namespace nvn::hud {
 struct Buffer {
@@ -55,8 +58,8 @@ uint32_t find_memory(uint32_t bits, VkMemoryPropertyFlags props) {
 constexpr uint32_t kW = 44, kH = 26;       // en píxeles del swapchain (1920x1080): solo el número, que no estorbe
 constexpr int32_t kX = 8, kY = 8;          // esquina superior izquierda
 // The overlay with its other lines: a box at most this big (scale-2 text, 12 x 20 pixels a character and a line)
-constexpr uint32_t kStatsW = 360, kStatsH = 170;
-constexpr int kStatsLine = 20, kStatsPad = 8, kStatsLines = 8;
+constexpr uint32_t kStatsW = 360, kStatsH = 190;
+constexpr int kStatsLine = 20, kStatsPad = 8, kStatsLines = 9;
 std::atomic<int> g_building{0};  // pipelines in the background threads (shader_queued / shader_done)
 // El panel de ajustes (ver hud.h): un cajón que sale del borde derecho, de un tercio del ancho de la pantalla y toda su
 // altura, con una fila por ajuste.
@@ -155,8 +158,11 @@ public:
         if (failed_) return;
         const bool bgra = format == VK_FORMAT_B8G8R8A8_UNORM || format == VK_FORMAT_B8G8R8A8_SRGB;
         if (!bgra && format != VK_FORMAT_R8G8B8A8_UNORM && format != VK_FORMAT_R8G8B8A8_SRGB) return;
-        const bool stats = !NVN_FLAG("no_hud_frametime") || !NVN_FLAG("no_hud_cpu") || !NVN_FLAG("no_hud_gpu") || !NVN_FLAG("no_hud_ram") ||
-                           !NVN_FLAG("no_hud_heat") || !NVN_FLAG("no_hud_shaders");
+        bool stats = !NVN_FLAG("no_hud_frametime") || !NVN_FLAG("no_hud_cpu") || !NVN_FLAG("no_hud_gpu") || !NVN_FLAG("no_hud_ram") ||
+                     !NVN_FLAG("no_hud_heat") || !NVN_FLAG("no_hud_shaders");
+#if __has_include("power_hud/power_hud.h")
+        stats = stats || !NVN_FLAG("no_hud_power");
+#endif
         if (!hidden_ && stats) {
             if (extent.width >= kX + kStatsW && extent.height >= kY + kStatsH &&
                 reserve(uploads.counter, kStatsW, kStatsH)) {
@@ -532,13 +538,16 @@ private:
         if (read_file("/proc/self/statm", buf, sizeof buf)) {
             unsigned long size = 0, resident = 0;
             if (sscanf(buf, "%lu %lu", &size, &resident) == 2)
-                ram_app_ = static_cast<float>(resident * static_cast<double>(getpagesize()) / 1073741824.0);
+                ram_app_ = static_cast<float>(resident * static_cast<double>(getpagesize()) / 1000000000.0);
         }
         if (read_file("/proc/meminfo", buf, sizeof buf)) {
             unsigned long total = 0, available = 0;
             if (const char* t = strstr(buf, "MemTotal:")) sscanf(t + 9, "%lu", &total);
             if (const char* a = strstr(buf, "MemAvailable:")) sscanf(a + 13, "%lu", &available);
-            if (total) ram_total_ = total / 1048576.0f, ram_used_ = (total - std::min(total, available)) / 1048576.0f;
+            if (total) {
+                ram_total_ = static_cast<float>(static_cast<double>(total) * 1024.0 / 1000000000.0);
+                ram_used_ = static_cast<float>(static_cast<double>(total - std::min(total, available)) * 1024.0 / 1000000000.0);
+            }
         }
         // The game's frames: their average length over the last half second or so, and the 1 % low (the fps of the
         // slowest 1 % of the last 300)
@@ -601,6 +610,14 @@ private:
             snprintf(lines[n].text, sizeof lines[n].text, "SHADERS %d", std::max(building, 0));
             lines[n++].color = building > 0 ? kWarn : kDim;
         }
+#if __has_include("power_hud/power_hud.h")
+        if (!NVN_FLAG("no_hud_power")) {
+            const int milliwatts = power_hud::milliwatts();
+            if (milliwatts == power_hud::kUnavailable) snprintf(lines[n].text, sizeof lines[n].text, "PWR N/A");
+            else snprintf(lines[n].text, sizeof lines[n].text, "PWR %.1f W", milliwatts / 1000.0f);
+            lines[n++].color = milliwatts == power_hud::kUnavailable ? kDim : kText;
+        }
+#endif
         // Debug → Detailed log or GPU breadcrumbs left on: the game runs at a third of its speed or less with either,
         // which looks like stutter and a low frame rate. Said here, so it isn't taken for the port being slow.
         if (n < kStatsLines && (NVN_FLAG("verbose_log") || NVN_FLAG("breadcrumbs") || NVN_FLAG("breadcrumbs_compute") ||

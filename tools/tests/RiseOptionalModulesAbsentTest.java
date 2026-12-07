@@ -46,6 +46,11 @@ public final class RiseOptionalModulesAbsentTest {
         modules.rumble(1, 1);
         require(modules.flags().length == 0, "Absent modules must add no flags");
         require(!modules.replacesAutoZr(), "Original auto-ZR must be preserved");
+        require(!modules.hudAdjustmentAvailable() && !modules.hudAdjustmentEditing(),
+                "Absent HUD adjustment module must hide its separate page and editor mode");
+        modules.hudAdjustmentEditing(true);
+        modules.resetHudLayout(null);
+        require(!modules.hudAdjustmentEditing(), "Absent HUD module must not enter its editor mode");
         require(modules.autoRunState() == -1, "Absent auto run must have no state provider");
         require(!modules.toggleAutoRun(), "Absent auto run must not consume a toggle");
         require(modules.standaloneCombosVisible(), "Absent combo policy preserves standalone controls");

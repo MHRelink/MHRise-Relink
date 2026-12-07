@@ -1,4 +1,4 @@
-"""Execute production mixed vertex reads/copies with a small C++ host."""
+"""Execute production mixed vertex/general reads and snapshot reuse with a small C++ host."""
 from pathlib import Path
 import os
 import re
@@ -23,8 +23,10 @@ def function(source, signature):
 
 def main():
     production = (ROOT / "runtime/src/nnsdk/nvn/executor.cpp").read_text(encoding="utf-8")
+    begin = function(production, "void Executor::begin()")
+    assert begin.index("gather_snapshots_.clear();") < begin.index("f.staging.reset();")
     methods = "\n".join(function(production, signature) for signature in (
-        "bool Executor::gather_snapshot_current(", "void Executor::gather_emit(",
+        "bool Executor::gather_snapshot_current(", "void Executor::gather_emit(", "bool Executor::gather_overlays(",
         "void Executor::emit_vertex_gathers(", "bool Executor::read_vertex_stream("))
     constants = "\n".join(re.search(pattern, production).group() for pattern in (
         r"constexpr VkDeviceSize kStagingChunk\s*=[^;]+;",
@@ -53,6 +55,11 @@ struct BufferRange { uint64_t address, size; };
 struct Staging { struct Alloc { VkBuffer buffer{}; uint64_t offset{}; uint8_t* data{}; }; };
 @CONSTANTS@
 std::string events;
+unsigned cpu_copies{};
+void* tracked_memcpy(void* to, const void* from, size_t size) {
+    ++cpu_copies;
+    return std::memcpy(to, from, size);
+}
 void require(bool ok, const char* message) { if (!ok) throw std::runtime_error(message); }
 void vkCmdCopyBuffer(int, VkBuffer from, VkBuffer to, unsigned count, const VkBufferCopy* regions) {
     for (unsigned i = 0; i < count; ++i) {
@@ -142,10 +149,13 @@ struct Executor {
     }
     bool gather_snapshot_current(GatherSnapshot&, const GatherJob&);
     void gather_emit(const GatherJob&);
+    bool gather_overlays(uint64_t, uint64_t, VkBuffer*, uint64_t*, const uint8_t** = nullptr);
     void emit_vertex_gathers(std::vector<GatherJob>&);
     bool read_vertex_stream(BufferRange, bool, VkBuffer&, uint64_t&, bool&, std::vector<GatherJob>&);
 };
+#define memcpy tracked_memcpy
 @METHODS@
+#undef memcpy
 
 struct Fixture {
     Executor e;
@@ -155,6 +165,7 @@ struct Fixture {
         nnsdk::watch::enabled = true;
         nnsdk::watch::revision = 1;
         events.clear();
+        cpu_copies = 0;
         e.buffer_cache_.value = {e.buffer(size + 3, 0x11), 3};
     }
     void mixed() {
@@ -168,11 +179,17 @@ struct Fixture {
         bool ok{}, gpu{};
         VkBuffer buffer{};
         uint64_t offset{};
+        const uint8_t* host{};
         std::vector<Executor::GatherJob> jobs;
     };
     Read read(bool mirror = true) {
         Read out;
         out.ok = e.read_vertex_stream(range, mirror, out.buffer, out.offset, out.gpu, out.jobs);
+        return out;
+    }
+    Read read_general() {
+        Read out;
+        out.ok = e.gather_overlays(range.address, range.size, &out.buffer, &out.offset, &out.host);
         return out;
     }
     void verify(Read& out) {
@@ -181,6 +198,9 @@ struct Fixture {
         require(out.buffer->bytes[out.offset] == 0x11, "GPU copy must remain deferred until the batch");
         e.emit_vertex_gathers(out.jobs);
         require(events == "BCCCB", "mixed copies need both batch barriers");
+        verify_bytes(out);
+    }
+    void verify_bytes(const Read& out) {
         for (uint64_t i = 0; i < range.size; ++i) {
             const uint8_t want = i < 16 ? 0xa1 : i >= range.size - 8 ? 0xc3 :
                 i >= range.size / 2 && i < range.size / 2 + 16 ? 0xb2 : guest[i + 8];
@@ -263,6 +283,89 @@ void allocation_failure() {
     require(!out.ok && !out.buffer && out.jobs.empty() && !f.e.buffer_cache_.calls && !f.e.mirror_calls,
             "failed mixed allocation returned stale CPU data");
 }
+void general_snapshot(unsigned invalidation) {
+    Fixture f;
+    f.mixed();
+    if (invalidation == 7) nnsdk::watch::enabled = false;
+    auto first = f.read_general();
+    require(first.ok && first.host == first.buffer->bytes.data() + first.offset, "general snapshot host view changed");
+    require(events == "BCCCB" && cpu_copies == 1, "first general snapshot omitted its copies/barriers");
+    f.verify_bytes(first);
+    const auto original = first.buffer->bytes;
+    events.clear();
+    if (invalidation == 1) {
+        ++f.e.source_parts[0].revision;
+        f.e.source_parts[0].buffer->bytes[15] = 0x77;
+    } else if (invalidation == 2) {
+        ++nnsdk::watch::revision;
+        f.guest[8 + 24] = 0x66;
+    } else if (invalidation == 3) {
+        f.e.source_parts.erase(f.e.source_parts.begin() + 1);
+    } else if (invalidation == 4) {
+        ++f.range.address;
+        --f.range.size;
+    } else if (invalidation == 5) {
+        --f.range.size;
+    } else if (invalidation == 6) {
+        f.e.gather_snapshots_.clear(); // Executor::begin clears before resetting its staging.
+    } else if (invalidation == 8) {
+        nnsdk::watch::enabled = false;
+    }
+    auto next = f.read_general();
+    require(next.ok && next.host == next.buffer->bytes.data() + next.offset, "general snapshot host pointer lost");
+    if (!invalidation) {
+        require(next.buffer == first.buffer && next.offset == first.offset && next.host == first.host,
+                "unchanged general snapshot was not reused");
+        require(f.e.allocation_calls == 1 && cpu_copies == 1 && events.empty(),
+                "unchanged general snapshot copied CPU/GPU data or emitted barriers");
+    } else {
+        const size_t copies = invalidation == 3 ? 2 : 3;
+        require(next.buffer != first.buffer && f.e.allocation_calls == 2 && cpu_copies == 2 &&
+                events == std::string("B") + std::string(copies, 'C') + 'B',
+                "changed general snapshot did not rebuild its CPU/GPU data and barriers");
+        require(first.buffer->bytes == original, "new general snapshot changed an earlier draw's immutable bytes");
+        if (invalidation == 1) require(next.host[0] == 0x77, "new GPU revision was not copied");
+        if (invalidation == 2) require(next.host[24] == 0x66, "CPU page update was not copied");
+        if (invalidation == 3) require(next.host[f.range.size / 2] == 0x11, "removed overlay survived in cached data");
+        if (invalidation == 7 || invalidation == 8)
+            require(f.e.gather_snapshots_.empty(), "unwatchable general snapshot was cached");
+    }
+}
+void general_cpu_and_failure() {
+    Fixture f;
+    auto cpu = f.read_general();
+    require(cpu.ok && !cpu.buffer && !cpu.host && !f.e.allocation_calls && !cpu_copies && events.empty(),
+            "CPU-only general read allocated or recorded GPU commands");
+    f.mixed();
+    f.e.allocation_failed = true;
+    auto failure = f.read_general();
+    require(!failure.ok && !failure.buffer && !failure.host && !cpu_copies && events.empty() && f.e.gather_snapshots_.empty(),
+            "failed general allocation cached or recorded incomplete data");
+    f.e.allocation_failed = false;
+    auto valid = f.read_general();
+    require(valid.ok && valid.buffer && cpu_copies == 1, "failed general allocation prevented a retry");
+    events.clear();
+    ++nnsdk::watch::revision;
+    f.e.allocation_failed = true;
+    failure = f.read_general();
+    require(!failure.ok && !failure.buffer && !failure.host && cpu_copies == 1 && events.empty() && f.e.gather_snapshots_.empty(),
+            "invalidated general snapshot was reused after allocation failure");
+}
+void shared_snapshot(bool vertex_first) {
+    Fixture f;
+    f.mixed();
+    auto first = vertex_first ? f.read() : f.read_general();
+    if (vertex_first) f.verify(first);
+    else f.verify_bytes(first);
+    events.clear();
+    auto next = vertex_first ? f.read_general() : f.read();
+    require(next.ok && next.buffer == first.buffer && next.offset == first.offset && next.jobs.empty(),
+            "vertex/general paths did not share their valid immutable snapshot");
+    require(!vertex_first || next.host == first.buffer->bytes.data() + first.offset,
+            "general reuse of a vertex snapshot lost its host pointer");
+    require(f.e.allocation_calls == 1 && cpu_copies == 1 && events.empty(),
+            "vertex/general snapshot reuse emitted extra CPU/GPU copies or barriers");
+}
 int main() {
     unsigned failed = 0, total = 0;
     auto test = [&](const char* name, auto run) {
@@ -287,7 +390,19 @@ int main() {
     test("CPU staging fallback", [] { cpu(2); });
     test("CPU allocation failure", [] { cpu(3); });
     test("mixed allocation failure", allocation_failure);
-    std::cout << total - failed << '/' << total << " production mixed vertex stream checks passed.\n";
+    test("general unchanged snapshot", [] { general_snapshot(0); });
+    test("general GPU revision changed", [] { general_snapshot(1); });
+    test("general CPU pages changed", [] { general_snapshot(2); });
+    test("general overlay list changed", [] { general_snapshot(3); });
+    test("general address changed", [] { general_snapshot(4); });
+    test("general size changed", [] { general_snapshot(5); });
+    test("general new command buffer", [] { general_snapshot(6); });
+    test("general unwatchable fallback", [] { general_snapshot(7); });
+    test("general watching unavailable", [] { general_snapshot(8); });
+    test("general CPU-only and allocation failure", general_cpu_and_failure);
+    test("vertex to general snapshot reuse", [] { shared_snapshot(true); });
+    test("general to vertex snapshot reuse", [] { shared_snapshot(false); });
+    std::cout << total - failed << '/' << total << " production mixed vertex/general snapshot checks passed.\n";
     return failed ? 1 : 0;
 }
 '''

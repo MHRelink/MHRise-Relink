@@ -858,7 +858,7 @@ extern "C" JNIEXPORT jint JNICALL Java_io_github_iamwilmar_mhriseport_ModUi_nati
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_io_github_iamwilmar_mhriseport_SettingsMenu_nativeLuaReport(JNIEnv *env,
                                                                  jclass) {
-  std::string text;
+  std::string text = mod_lua::reframework_reference;
   {
     std::unique_lock lua_lock(mod_lua::lua_mutex(), std::try_to_lock);
     if (lua_lock.owns_lock()) {
@@ -868,7 +868,7 @@ Java_io_github_iamwilmar_mhriseport_SettingsMenu_nativeLuaReport(JNIEnv *env,
         snprintf(line, sizeof(line), "Lua GC: %.1f MiB, last active slice %lld/%d us, peak step %lld us, %llu cycles\n",
                  double(s.heap_bytes) / 1048576, (long long)s.slice_us, s.budget_us,
                  (long long)s.peak_step_us, (unsigned long long)s.cycles);
-        text = line;
+        text += line;
       }
     }
   }

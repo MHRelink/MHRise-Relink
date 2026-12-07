@@ -108,6 +108,14 @@ try {
     Check 'Host Lua interpreter'
     & "$Out/lua.exe" "$PSScriptRoot/rise_radial_touch_test.lua" "$root/runtime/src/loader/rise_radial_touch.lua.h"
     Check 'Radial geometry tests'
+    & cl.exe /nologo /std:c++20 /EHsc /I "$root/runtime/src" /I $lua "$PSScriptRoot/lua_values_test.cpp" "$root/runtime/src/loader/lua_values.cpp" "$Out/lua-host.lib" "/Fo$Out/" "/Fe$Out/lua_values_test.exe"
+    Check 'Lua value bindings compile'
+    & "$Out/lua_values_test.exe"
+    Check 'Lua value bindings test'
+    & python "$PSScriptRoot/lua_events_test.py" "$Out/lua-events" "$Out/lua-host.lib"
+    Check 'Lua deferred config save and event tests'
+    & python "$PSScriptRoot/boxed_primitive_arguments_test.py" "$Out/boxed-primitives" "$Out/lua-host.lib"
+    Check 'Boxed numeric argument conversion tests'
     if (Test-Path -LiteralPath "$root/modules/auto_run/tests/run_mode_test.lua") {
         & "$Out/lua.exe" "$root/modules/auto_run/tests/run_mode_test.lua" "$root/modules/auto_run/run_mode.lua.h"
         Check 'Game operation mode run key tests'
@@ -127,6 +135,8 @@ try {
     & cl.exe /nologo /std:c++20 /EHsc /I "$root/runtime/src" /I $lua "$PSScriptRoot/rise_touch_test.cpp" "$Out/lua-host.lib" "/Fo$Out/" "/Fe$Out/rise_touch_test.exe"
     Check 'Built-in touch tests compile'
     & "$Out/rise_touch_test.exe"; Check 'Built-in touch tests'
+    & python "$PSScriptRoot/hud_map_follow_test.py" "$Out/hud-map-follow" "$Out/lua-host.lib"
+    Check 'HUD map follow scheduler tests'
     & cl.exe /nologo /std:c++20 /EHsc /I "$root/runtime/src" /I $lua "$PSScriptRoot/rise_menu_pointer_test.cpp" "$Out/lua-host.lib" "/Fo$Out/" "/Fe$Out/rise_menu_pointer_test.exe"
     Check 'Menu pointer tests compile'
     & "$Out/rise_menu_pointer_test.exe"; Check 'Menu pointer tests'

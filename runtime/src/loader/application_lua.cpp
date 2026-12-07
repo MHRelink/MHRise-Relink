@@ -36,7 +36,7 @@ int entry_index(std::string_view name) {
   return -1;
 }
 void observe(int index);
-char callbacks_key;
+char callbacks_key, save_config_key;
 std::atomic<lua_State *> active{};
 std::recursive_mutex mutex;
 bool attached = false;
@@ -198,6 +198,12 @@ void open_events(lua_State *L) {
   lua_setglobal(L, "re");
   lua_newtable(L);
   lua_pushcfunction(L, [](lua_State *s) {
+    lua_pushboolean(s, true);
+    lua_rawsetp(s, LUA_REGISTRYINDEX, &save_config_key);
+    return 0;
+  });
+  lua_setfield(L, -2, "save_config");
+  lua_pushcfunction(L, [](lua_State *s) {
     lua_pushboolean(s, ui_visible());
     return 1;
   });
@@ -231,12 +237,24 @@ void reset_callbacks() {
 }
 void save_config() {
   std::lock_guard lock(mutex);
-  fire(active.load(), Phase::Config, -1);
+  auto *L = active.load();
+  if (!L) return;
+  lua_pushnil(L);
+  lua_rawsetp(L, LUA_REGISTRYINDEX, &save_config_key);
+  fire(L, Phase::Config, -1);
 }
 void draw_ui() {
   fire(active.load(), Phase::Ui, -1);
 }
-void draw_frame() { fire(active.load(), Phase::Frame, -1); }
+void draw_frame() {
+  auto *L = active.load();
+  fire(L, Phase::Frame, -1);
+  if (!L) return;
+  lua_rawgetp(L, LUA_REGISTRYINDEX, &save_config_key);
+  const bool requested = lua_toboolean(L, -1);
+  lua_pop(L, 1);
+  if (requested) save_config();
+}
 bool install_app_entries(const Module &m, rise::Tdb &db) {
   std::lock_guard lock(mutex);
   if (attached)

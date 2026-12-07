@@ -143,7 +143,7 @@ void update(const Module &main, rise::Tdb &db, uintptr_t context, uintptr_t mana
                 lua_pop(L, 1);
             }
         }
-        if ((result & HuntHud) && !(result & (Menu | ItemPouch | Loading)) && r.wirebug_mode != LUA_NOREF) {
+        if (wirebug_state_active(result) && r.wirebug_mode != LUA_NOREF) {
             lua_rawgeti(L, LUA_REGISTRYINDEX, r.wirebug_mode);
             if (lua_pcall(L, 0, 1, 0)) r.error();
             else {

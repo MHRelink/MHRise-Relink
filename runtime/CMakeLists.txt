@@ -195,7 +195,7 @@ if(MHRISE_LUA_DEBUG)
   add_library(rise_lua STATIC ${lua_sources})
   set_target_properties(rise_lua PROPERTIES POSITION_INDEPENDENT_CODE ON)
   target_include_directories(rise_lua PUBLIC "${lua54_SOURCE_DIR}/src")
-  target_compile_definitions(loader_core PUBLIC MHRISE_LUA_DEBUG)
+  target_compile_definitions(loader_core PUBLIC MHRISE_LUA_DEBUG PRIVATE IMGUI_ENABLE_FREETYPE)
   target_sources(loader_core PRIVATE src/loader/tdb_lua.cpp src/loader/lua_mod_hooks.cpp src/loader/live_read.cpp src/loader/rise_touch.cpp src/loader/rise_hud_layout.cpp src/loader/rise_menu_pointer.cpp
     src/loader/application_lua.cpp src/loader/quest_loader.cpp src/loader/lua_frame_gc.cpp src/loader/lua_values.cpp src/loader/mod_ui.cpp src/loader/lua_data.cpp
     src/loader/lua_native_hooks.cpp src/loader/lua_explorer.cpp src/loader/native_hook.cpp src/loader/native_hook.S)
