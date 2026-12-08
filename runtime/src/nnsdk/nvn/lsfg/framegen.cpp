@@ -90,7 +90,15 @@ struct Slot {
 
 class FrameGen {
 public:
-    uint32_t swapchain_images(const VkSurfaceCapabilitiesKHR& caps);
+    uint32_t swapchain_images(const VkSurfaceCapabilitiesKHR& caps, bool reserve);
+    void swapchain_changed() {
+        warm_ = 0;
+        last_ = {};
+        ema_ = 0;
+        refresh_of_ = VK_NULL_HANDLE;
+        wanted_frames_ = 0;
+        few_images_logged_ = false;
+    }
     void present(Window& w, ResourceRef<Texture> source);
     uint64_t generated() const { return total_generated_; }  // desde el arranque (las estadísticas se reinician)
     // Lo que le cuesta a la GPU un frame generado (media móvil, ns) mientras LSFG está encendido; 0 apagado.
@@ -171,13 +179,13 @@ private:
 
 FrameGen g_framegen;
 
-uint32_t FrameGen::swapchain_images(const VkSurfaceCapabilitiesKHR& caps) {
+uint32_t FrameGen::swapchain_images(const VkSurfaceCapabilitiesKHR& caps, bool reserve) {
     uint32_t n = 3;
-    const std::string dll = find_dll();
+    const std::string dll = reserve ? find_dll() : std::string{};
     if (!dll.empty()) {
         n = 4 + kMaxExtra;
         NVN_LOG("lsfg: hay %s: swapchain de %u imágenes (los frames generados y el real van seguidos)\n", dll.c_str(), n);
-    } else if (Motion::available()) {  // (the built-in generator needs no DLL: it can be turned on any time)
+    } else if (reserve && Motion::available()) {
         n = 4 + kMaxExtra;
         NVN_LOG("lsfg: sin Lossless.dll, generador propio disponible: swapchain de %u imágenes\n", n);
     }
@@ -622,9 +630,9 @@ void FrameGen::present(Window& w, ResourceRef<Texture> source) {
         warm_ = 0;
         return;
     }
-    if (w.images.size() < 4) {  // la DLL apareció después de crear el swapchain: el segundo present podría esperar
+    if (w.images.size() < 4) {  // the surface may not allow enough images, or the live flag changed after the rebuild check
         if (!few_images_logged_)
-            NVN_LOG("lsfg: el swapchain tiene %zu imágenes (no había Lossless.dll al arrancar): reinicia el juego\n",
+            NVN_LOG("lsfg: el swapchain tiene %zu imágenes; hacen falta al menos 4 para generar\n",
                     w.images.size());
         few_images_logged_ = true;
         return;
@@ -870,7 +878,8 @@ void FrameGen::present_extras(Window& w, Slot& s, uint64_t n, int m, int64_t fir
 
 }  // namespace
 
-uint32_t swapchain_images(const VkSurfaceCapabilitiesKHR& caps) { return g_framegen.swapchain_images(caps); }
+uint32_t swapchain_images(const VkSurfaceCapabilitiesKHR& caps, bool reserve) { return g_framegen.swapchain_images(caps, reserve); }
+void swapchain_changed() { g_framegen.swapchain_changed(); }
 
 int64_t reserved_ns() { return g_framegen.reserved_ns(); }
 

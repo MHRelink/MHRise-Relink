@@ -6,13 +6,6 @@
 
 删除整个 `modules/ammo_hud_layout` 目录后重新编译即可移除本功能。Java 使用可选加载，native 使用 `__has_include`；原有六个 HUD、触控输入和布局槽不受影响。已有保存的 `HUD_AMMO` 布局数据可保留，重新加入目录后继续使用。
 
-主机 Lua 自检：从仓库根目录运行，先将已有 Lua 可执行文件放入 `build/test-output/host-tests/lua.exe`；该工具不随仓库分发。
-
-```powershell
-& './build/test-output/host-tests/lua.exe' `
-  './modules/ammo_hud_layout/tests/ammo_layout_test.lua' `
-  './modules/ammo_hud_layout/ammo_layout.lua.h' `
-  './runtime/src/loader/rise_hud_transform.lua.h'
-```
+主机 Lua 自检脚本保留在本地，不随公开仓库分发。
 
 自检覆盖共同父级位移、内部嵌套内容、重复更新、持续拖动、归零、同对象位置重置、短暂消失与复位、View 重建及分辨率变化。真实游戏内外层联动仍需同一 APK 真机验收。

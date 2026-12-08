@@ -94,7 +94,9 @@ cmake -S "$ROOT/runtime" -B "$BUILD" -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
   -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" -DANDROID_NDK="$NDK" \
   -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-30 -DANDROID_STL=c++_static
 build_apk_display_done "CMake configuration"
-python3 "$ROOT/tools/tests/mod_ui_script_lifecycle_test.py"
+if [ -f "$ROOT/tools/tests/mod_ui_script_lifecycle_test.py" ]; then
+  python3 "$ROOT/tools/tests/mod_ui_script_lifecycle_test.py"
+fi
 
 build_apk_display_stage "3/7" "Build native runtime"
 cmake --build "$BUILD" -j"$JOBS"
@@ -184,7 +186,7 @@ else
   run_apksigner sign --ks "$DEBUG_KS" --ks-pass pass:android --key-pass pass:android --out "$APK" "$STAGE/aligned.apk"
 fi
 build_apk_display_done "APK signing"
-if [ "$FFMPEG" = 1 ]; then
+if [ "$FFMPEG" = 1 ] && [ -f "$ROOT/tools/tests/movie_fallback_apk_test.py" ]; then
   python3 "$ROOT/tools/tests/movie_fallback_apk_test.py" "$APK"
 fi
 build_apk_display_complete "$APK"

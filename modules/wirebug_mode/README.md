@@ -14,6 +14,6 @@
 
 删除整个 `modules/wirebug_mode` 目录后重新编译，四个快捷按钮连同编辑入口和默认图标一并移除，原始四键控件也不再输出按键。核心中的共享状态脚本不加载、不采样；普通 A、X、B、肩键及其他功能照常工作，无需编辑调用方、构建源列表或清除用户布局。打包另存新的时间戳文件名，保留旧 APK。
 
-`tests/RiseWirebugModeTest.java` 与 `tests/RiseWirebugControlsTest.java` 核对四键模块归属、四种动态肩键、未知或冲突状态、空桥、模块组合、零输出、非目标透传和非肩键内容保留；`tests/wirebug_mode_test.lua` 直接执行共享生产脚本 `runtime/src/loader/rise_wirebug_mode.lua.h`，覆盖 14 种武器、收拔刀、操作模式与肩键交换矩阵，另验证缺失值、错误类型、SDK 异常、玩家替换和运行中切换。生产触屏聚合、按住状态和标签刷新由同目录的 `tests/touch_routing_test.py` 验证。
+主机测试脚本保留在本地，不随公开仓库分发。Java 检查核对四键模块归属、四种动态肩键、未知或冲突状态、空桥、模块组合、零输出、非目标透传和非肩键内容保留；Lua 检查直接执行共享生产脚本 `runtime/src/loader/rise_wirebug_mode.lua.h`，覆盖 14 种武器、收拔刀、操作模式与肩键交换矩阵，另验证缺失值、错误类型、SDK 异常、玩家替换和运行中切换。生产触屏聚合、按住状态和标签刷新由本地触控路由测试验证。
 
 JP 16.0.2 的 getter 与命令选择依据见 [游戏证据](game-evidence.md)。主机测试覆盖逻辑与编译；实际游戏内两种操作模式和肩键交换仍需真机验证。

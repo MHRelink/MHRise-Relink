@@ -127,7 +127,9 @@ bool build_swapchain(nvn::Window& w) {
             caps.currentTransform, transform);
     VkSwapchainCreateInfoKHR info{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
     info.surface = w.surface;
-    info.minImageCount = std::max(nvn::lsfg::swapchain_images(caps), caps.minImageCount);  // 4 con LSFG posible
+    // Without present fences keep the reserve: live resizing must also wait for the compositor.
+    w.framegen_swapchain = NVN_FLAG("lsfg") || !c->present_fences;
+    info.minImageCount = std::max(nvn::lsfg::swapchain_images(caps, w.framegen_swapchain), caps.minImageCount);
     info.imageFormat = format.format;
     w.format = format.format;
     info.imageColorSpace = format.colorSpace;
@@ -567,15 +569,22 @@ float game_max_fps(int cap) {
 void follow_native_window(nvn::Window& w) {
     NnsdkWindow* state = nnsdk::host().window_state;
     const uint32_t serial = state ? state->serial.load(std::memory_order_acquire) : 0;
+    nvn::VkContext* c = nvn::vk();
+    if (w.swapchain && c->present_fences && w.framegen_swapchain != NVN_FLAG("lsfg")) w.rebuild = true;
     if (!w.rebuild && (!state || serial == state->done.load(std::memory_order_relaxed))) return;
     void* now = state ? state->window.load(std::memory_order_acquire) : w.native_window;
-    nvn::VkContext* c = nvn::vk();
     if (now != w.native_window || !w.swapchain || w.rebuild) {
         {
             std::lock_guard queue_lock(nvn::vk_queue_mutex());
-            vkQueueWaitIdle(c->queue);  // lo presentado en la vieja, terminado antes de soltarla
+            if (const VkResult r = vkQueueWaitIdle(c->queue); r != VK_SUCCESS) {
+                NVN_LOG("swapchain wait: %s\n", nvn::vk_result_name(r));
+                w.rebuild = true;
+                return;
+            }
         }
         destroy_swapchain(w);
+        nvn::lsfg::swapchain_changed();
+        g_lsfg_pacer = {};
         w.rebuild = false;
         w.native_window = now;
         if (now) {
@@ -602,7 +611,7 @@ void show(nvn::Window& w, nvn::ResourceRef<nvn::Texture> source) {
     using namespace nvn;
     VkContext* c = vk();
     std::lock_guard present_lock(g_present_mutex);
-    if (!w.swapchain) return;
+    if (!w.swapchain || w.rebuild) return;
     fsr::release_if_resized(picture_rect(w.extent).extent);
     hud::real_frame(std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count());

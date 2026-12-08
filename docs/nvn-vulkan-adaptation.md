@@ -45,10 +45,12 @@ calling the whole backend adaptation complete. Character-motion scenery flicker 
 
 ## Validation
 
-- tools/tests/run_touch_modules.ps1: Java controls/gestures and Lua menu/HUD/state modules;
+Host-test scripts are kept locally and are not distributed with the public repository. Checks cover:
+
+- Java controls/gestures and Lua menu/HUD/state modules;
   Vulkan-free host assertions for viewport/scissor, coordinate mapping, LOD, format capabilities,
   bias dispatch/fallback and shadow visibility transitions.
-- tools/tests/profile_image_test.cpp: actual US/JP expanded images, address guards, branch targets
+- Actual US/JP expanded images, address guards, branch targets
   and menu/HUD/camera/player metadata. Game images are local analysis inputs, not bundled assets.
 - Signed ARM64 Android build, APK signature/alignment and packaged class/native-symbol checks.
 - Save-code and black-line shader checksums compared against the protected baseline.

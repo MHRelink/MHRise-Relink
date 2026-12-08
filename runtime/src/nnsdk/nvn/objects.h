@@ -338,6 +338,7 @@ struct Window {
     // texturas de 1920x1080 y recorta.
     VkRect2D crop{};
     bool rebuild = false;
+    bool framegen_swapchain = false;  // frame-generation reserve requested when this swapchain was built
     bool capture_layers = false; // this swapchain was created with transfer source usage
 };
 

@@ -51,12 +51,12 @@ TDB71 类型 `snow.player.PlayerInput` 的原生注册描述位于 `0xd556920`�
 
 ## 可复核记录与验证范围
 
-下列静态核验脚本与原始输出为私有本地附件，不随仓库分发；`tests/run_mode_test.lua` 位于本模块目录。
+下列静态核验脚本、原始输出与主机测试脚本均为私有本地附件，不随公开仓库分发。
 
 - `run-mode-evidence.py`：只读解析 ELF、TDB71、原生注册表和重定位并做限定范围反汇编。
 - `run-mode-evidence.txt`：游戏 getter 和选项读取的原始字节、地址、反汇编。
 - `npad-raw-bit-evidence.txt`：Npad 导入、PLT、调用点和状态参数传递。
 - `npad-converter-evidence.txt`：原始 R / ZR 位转换的反汇编。
-- `tests/run_mode_test.lua`：动态切换、L3-only、组合掩码、错误和缺失对象测试；测试只要求原生运行时已有的 Lua 基础库。
+- Lua 主机测试：动态切换、L3-only、组合掩码、错误和缺失对象测试；测试只要求原生运行时已有的 Lua 基础库。
 
 本轮为真实二进制静态核验与 Lua 主机测试，未运行游戏或声称真机效果已验收。US 等其他已支持版本继续使用相同 TDB 名称解析；读取缺失或签名不匹配时返回 `0`，不会根据 JP RVA 套地址。

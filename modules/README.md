@@ -49,10 +49,8 @@
 
 完整布局 ZIP 的 `optionalModules` JSON 保存模块偏好；场景图片和分支图片保存到 `optional/` 下的白名单 PNG 路径。旧格式布局仍可导入。XML 导出只包含 `controles.xml` 偏好，不包含图片、存档、驱动或完整图形设置。
 
-## 验证入口
+## 验证范围
 
-- `tools/tests/run_touch_modules.ps1`：Android 主源码编译、Java 输入/模块测试、原生逻辑与 Lua 回归。
-- `tools/tests/optional_modules_java_remove_test.ps1`：逐个省略模块及全部省略后编译，测试全缺失时的反射回退。
-- `tools/tests/optional_modules_native_remove_test.py`：从 Ninja 提取真实 Android 编译命令，在 D 盘临时副本中省略模块头，编译核心调用方。
+主机测试脚本保留在本地，不随公开仓库分发。检查范围包括 Android 主源码编译、Java 输入/模块测试、原生逻辑与 Lua 回归；逐个省略模块及全部省略后的 Java 编译与反射回退；以及从 Ninja 提取真实 Android 编译命令，在 D 盘临时副本中省略模块头后编译原生核心调用方。
 
 主机验证覆盖逻辑、可编译性与签名；体感方向、马达、场景切换视觉效果、驱动兼容性及 GPU 收益需连接设备实测。

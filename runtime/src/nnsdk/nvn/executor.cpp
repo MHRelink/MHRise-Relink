@@ -564,6 +564,22 @@ public:
         }
         current_ = std::min(current_, chunks_.empty() ? size_t{0} : chunks_.size() - 1);
     }
+    static void collect_free() {
+        FreeChunks& f = free_chunks();
+        const auto now = std::chrono::steady_clock::now();
+        std::lock_guard lock(f.m);
+        if (now - f.checked < std::chrono::seconds(1)) return;
+        f.checked = now;
+        for (auto it = f.chunks.begin(); it != f.chunks.end();) {
+            if (now - it->released < std::chrono::seconds(10)) {
+                ++it;
+                continue;
+            }
+            f.bytes -= it->size;
+            destroy(*it);
+            it = f.chunks.erase(it);
+        }
+    }
 
 private:
     struct Chunk {
@@ -572,15 +588,22 @@ private:
         uint8_t* mapped;
         VkDeviceSize used, size;
         bool readback;
+        std::chrono::steady_clock::time_point released;
     };
     struct FreeChunks {
         std::mutex m;
         std::vector<Chunk> chunks;
         VkDeviceSize bytes = 0;
+        std::chrono::steady_clock::time_point checked;
     };
     static FreeChunks& free_chunks() {
         static FreeChunks f;
         return f;
+    }
+    static void destroy(const Chunk& ch) {
+        VkContext* c = vk();
+        vkDestroyBuffer(c->device, ch.buffer, nullptr);
+        vkFreeMemory(c->device, ch.memory, nullptr);
     }
     static void release(const Chunk& ch) {
         FreeChunks& f = free_chunks();
@@ -588,13 +611,12 @@ private:
             std::lock_guard lock(f.m);
             if (f.bytes + ch.size <= (low_memory() ? kFreeStagingBytes / 2 : kFreeStagingBytes)) {
                 f.chunks.push_back(ch);
+                f.chunks.back().released = std::chrono::steady_clock::now();
                 f.bytes += ch.size;
                 return;
             }
         }
-        VkContext* c = vk();
-        vkDestroyBuffer(c->device, ch.buffer, nullptr);
-        vkFreeMemory(c->device, ch.memory, nullptr);
+        destroy(ch);
     }
     bool grow(VkDeviceSize need) {
         VkContext* c = vk();
@@ -789,9 +811,9 @@ public:
     // RAM: el Adreno no tiene memoria propia. Tiene que caber lo que se dibuja en un frame: con 128 MB, en la
     // fábrica se vaciaba decenas de veces por frame (todo se volvía a copiar: 1 fps).
     static constexpr VkDeviceSize kArenaLimit = 384ull << 20;  // sin generaciones
-    // Con generaciones hay dos arenas que se turnan, de 256 MB: como mucho 512 MB (antes 384 fijos) y sin
-    // reservar ni soltar memoria en cada cambio (cada arena guarda sus trozos para su siguiente turno). El viejo
-    // solo espera a la GPU unos pocos envíos (nada nuevo lo enlaza), así que dos bastan.
+    // Con generaciones hay dos arenas que se turnan, de 256 MB: como mucho 512 MB (antes 384 fijos). El viejo
+    // solo espera a la GPU unos pocos envíos (nada nuevo lo enlaza), así que dos bastan; sus trozos se conservan
+    // para cambios próximos y se devuelven tras diez segundos sin reutilizarse.
     static constexpr VkDeviceSize kGenerationLimit = 256ull << 20;
     // Lleno, lo nuevo se copia en cada draw (al staging) hasta el cambio de generación (o el vaciado): como mucho
     // uno cada tantos frames, para que lo que no cabe no tire en cada frame lo que sí cabe. Sin generaciones el
@@ -890,6 +912,7 @@ public:
         active_ ^= 1;
         next.arena.reset();
         next.used = 0;
+        next.idle_since = {};
         entries_.clear();
         front_epoch_++;  // las entradas del frente apuntaban a las de entries_
         full_ = false;
@@ -897,16 +920,19 @@ public:
         return true;
     }
     // La generación vieja vuelve a estar libre cuando la GPU ha terminado su último envío (completed: el último
-    // envío terminado). Guarda sus trozos para su siguiente turno; sin generaciones, los suelta.
+    // envío terminado). Conserva sus trozos diez segundos por si vuelve a usarse; sin generaciones, los suelta.
     void reap(uint64_t completed, bool generations) {
         Generation& other = gens_[active_ ^ 1];
+        const auto now = std::chrono::steady_clock::now();
         if (other.in_flight && other.last_submit <= completed) {
             other.in_flight = false;
             other.arena.reset();
             other.arena.trim(~size_t{0}, limit_ + 2 * kStagingChunk);  // lo de más, de cuando no había generaciones
             other.used = 0;
+            other.idle_since = now;
         }
-        if (!generations && !other.in_flight && other.arena.bytes()) other.arena.trim(0);
+        if (!other.in_flight && other.arena.bytes() &&
+            (!generations || now - other.idle_since >= std::chrono::seconds(10))) other.arena.trim(0);
     }
     // Sin generaciones, con la GPU parada: si toca, se empieza de cero (y se olvida lo dinámico).
     void maybe_reset(uint64_t frame) {
@@ -980,6 +1006,7 @@ private:
         VkDeviceSize used = 0;
         uint64_t last_submit = 0;  // en vuelo: el último envío que puede leerla
         bool in_flight = false;    // ya no es la activa y la GPU aún puede leerla
+        std::chrono::steady_clock::time_point idle_since{};
     };
     Generation gens_[2];
     int active_ = 0;
@@ -2836,9 +2863,12 @@ void Executor::begin() {
         wait_slot(f);  // su staging y sus descriptores ya no los lee la GPU
     }
     const size_t used_chunks = f.staging.used_chunks();
+    const VkDeviceSize used_bytes = f.staging.used();
     gather_snapshots_.clear();
     f.staging.reset();
-    f.staging.trim(std::max<size_t>(used_chunks, 1), kStagingChunk);
+    // A once-large first chunk must not pin its peak after a small submit; hot large chunks stay reusable.
+    f.staging.trim(used_bytes <= kStagingChunk && f.staging.bytes() > kStagingChunk ? 0 : std::max<size_t>(used_chunks, 1),
+                   kStagingChunk);
     f.texel_readback.reset();
     f.texel_readback.trim(f.texel_readback.bytes() > kStagingChunk ? 0 : 1);
     // El tope de staging es por envío: los demás contextos guardaban su pico hasta reutilizarse (6 x 128 MB).
@@ -2855,10 +2885,10 @@ void Executor::begin() {
                 running = true;  // los posteriores tampoco
         }
         if (!o.pending && o.staging.bytes() > kStagingChunk) {
-            o.staging.reset();
-            o.staging.trim(1);
+            o.staging.trim(1);  // Preserve the first chunk's last use for its next begin().
         }
     }
+    Staging::collect_free();  // Only detached, fence-safe chunks expire; keep hot reuse through loading bursts.
     {
         LoadTimer timer(*this, kLdReap);
         buffer_cache_.reap(completed_.load(std::memory_order_acquire), generations_);
@@ -12301,7 +12331,7 @@ void Executor::profile_frame() {
         }
         NVN_LOG("perfil RAM: proceso %ld MB, GPU %ld MB, disponible en el sistema %ld MB; míos: staging %llu MB, caché de vértices %llu MB, "
                 "overlays %llu MB, texturas %llu MB en bloques\n",
-                resident * 4096 / (1 << 20), kgsl_process_mb(), available_kb / 1024, (unsigned long long)(staging >> 20),
+                resident * getpagesize() / (1 << 20), kgsl_process_mb(), available_kb / 1024, (unsigned long long)(staging >> 20),
                 (unsigned long long)(buffer_cache_.bytes() >> 20), (unsigned long long)(overlay_arena_.bytes() >> 20),
                 (unsigned long long)(block_bytes >> 20));
     }

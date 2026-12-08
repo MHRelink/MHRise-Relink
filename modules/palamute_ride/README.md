@@ -13,7 +13,8 @@
 
 - `RisePalamuteRide.java`：骑乘按钮状态、可用条件与 A 输入。
 - `assets/palamute_141.png`：141 原版蓝狗图片。
-- `tests/`：本模块的主机侧输入与生命周期检查。
+
+本模块的主机侧输入与生命周期检查脚本保留在本地，不随公开仓库分发。
 
 图片取自用户提供的 `MH-Rise共存版-141-源码+APK.zip`。141 的村庄布局 `layout_village.zip` 中 `COMBO2` 与任务布局 `layout_quest.zip` 中 `COMBO15` 都绑定 `buttons=1`（A）、`hold=false`（普通按住、松手释放）；两张蓝狗图片内容相同，SHA-256 均为：
 

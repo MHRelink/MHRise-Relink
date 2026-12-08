@@ -24,7 +24,7 @@ replace existing I2F black-line fixes, or attempt the deferred moving-scene flic
 | Map layout | RiseMapLayout.java, TouchPad.java, rise_map_layout.lua.h | The editor publishes the map frame's absolute center in the fitted game viewport. The quest minimap measures its background rectangle, control point and parent transform, then moves its dedicated View once to align that center with the frame. Normal minimap mode intentionally hides the background; its geometry remains the anchor, with MapBackHyakuryu used only when MapBack is absent. Relayouts and recreated Views do not become new position baselines. Removing the HUD adjustment module leaves the map request inactive. |
 | Item-bar layout | RiseItemBarLayout.java, rise_item_layout.lua.h | The item handle moves `_ItemPanel`'s View once so its attached contents keep their game-defined layout; the independent action prompt remains fixed. |
 | Game shortcut-ring touch | RiseRadialTouch.java, rise_radial_touch.lua.h | Reads the visible ring's actual center and icon positions. Touching an icon and lifting selects its direction through L and the right stick, using the game's Type1 release or Type2 R3 confirmation setting. The ring gets first chance to claim overlapping touch-control areas; other touches keep their normal routing. Menu, pause, layout changes and cancellation clear the operation; MOD windows keep priority. |
-| Palamute button (141) | modules/palamute_ride/RisePalamuteRide.java, assets/palamute_141.png, tests | An independent editable blue-dog button reuses the PALAMUTE layout slot in the village and quests with the weapon sheathed. It follows the actual 141 input: hold the button to output A and release to stop; it is not a one-tap ride request. The former ride-specific Lua/JNI/ActionSlider path is removed. Ordinary village touch A is limited to 100ms; combo and physical-controller input retain their mappings. Delete the single module directory and rebuild to remove the feature. |
+| Palamute button (141) | modules/palamute_ride/RisePalamuteRide.java, assets/palamute_141.png | An independent editable blue-dog button reuses the PALAMUTE layout slot in the village and quests with the weapon sheathed. It follows the actual 141 input: hold the button to output A and release to stop; it is not a one-tap ride request. The former ride-specific Lua/JNI/ActionSlider path is removed. Ordinary village touch A is limited to 100ms; combo and physical-controller input retain their mappings. Delete the single module directory and rebuild to remove the feature. |
 | HUD editor | RiseHudEditor.java, rise_hud_layout.cpp/.h, the six rise_*_layout.lua.h scripts | Handle order, geometry, home positions, viewport conversion and drag clamping live in the editor module. All six game HUD handles use the actual game viewport, including letterbox offsets; the native game-position transforms remain in their own module. |
 | Wirebug and quest-book layout | RiseWirebugLayout.java, rise_quest_layout.lua.h | Independent editor handles and transforms; the JP HUD's `root_HunterWire` and quest target's `_pnl_top` are moved separately. |
 | Weapon scroll / 技书 | RiseWeaponScrollLayout.java, rise_weapon_scroll_layout.lua.h | One editor handle moves the dedicated weapon-technique View once; its scroll icon, diamond base and prompts retain their game-defined relative positions. Other HUD Views remain independent. |
@@ -108,9 +108,9 @@ TargetCameraType.Continue and TargetPossibleType.Possible are both 2 in these tw
 
 ## Checks and limits
 
-Host checks: tools/tests/run_touch_modules.ps1 runs Java DSH screen-gesture and pulse/auto-ZR
-tests, C++ display geometry and version-profile tests, and the embedded state/target scripts
-against Lua mock objects. profile_image_test.cpp additionally checks the real US/JP expanded
+Host-test scripts are kept locally and are not distributed with the public repository. They cover
+Java DSH screen-gesture and pulse/auto-ZR tests, C++ display geometry and version-profile tests,
+and the embedded state/target scripts against Lua mock objects. Additional checks use the real US/JP expanded
 images, pointer-producing instruction pairs, code guards, metadata signatures and enum constants.
 These images are analysis inputs, not bundled game files. No device is used by these tests.
 

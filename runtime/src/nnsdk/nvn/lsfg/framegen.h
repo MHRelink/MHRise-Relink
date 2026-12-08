@@ -18,9 +18,10 @@ struct Window;
 
 namespace lsfg {
 
-// Imágenes del swapchain: 4 si hay una Lossless.dll (el generado y el real van seguidos a FIFO y el segundo
-// no debe esperar a que la pantalla suelte una), 3 si no (como siempre).
-uint32_t swapchain_images(const VkSurfaceCapabilitiesKHR& caps);
+// Reserve for generated pictures only when requested; otherwise three images for real frames.
+uint32_t swapchain_images(const VkSurfaceCapabilitiesKHR& caps, bool reserve);
+// Called with presentation idle, before replacing the swapchain: discard timing/history across the gap.
+void swapchain_changed();
 
 // nvn::present, tras el ritmo de 33 ms y antes de presentar el frame real: si LSFG está encendido y listo,
 // copia la textura de la ventana, calcula el frame intermedio entre el real anterior y este y lo presenta.

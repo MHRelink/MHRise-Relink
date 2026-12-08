@@ -35,6 +35,13 @@ def main():
     yun.add_argument("yunwulian", type=Path, help="Directory containing yun_modules.lua")
     commands.add_parser("yun", help="Sample yun_modules on the next PlayerManager.update")
     args = p.parse_args()
+    script = getattr(args, "script", None)
+    if args.action == "stage-yun":
+        script = ROOT/"tools/yun_data_probe.lua"
+    elif args.action == "stage-player":
+        script = ROOT/"tools/player_probe.lua"
+    if script is not None and not script.is_file():
+        p.error(f"Local script not found: {script}. Diagnostic scripts are not distributed.")
     adb = [args.adb] + (["-s", args.serial] if args.serial else [])
     def run(*values, **kwargs):
         return subprocess.run([*adb, *map(str, values)], check=True, **kwargs)
