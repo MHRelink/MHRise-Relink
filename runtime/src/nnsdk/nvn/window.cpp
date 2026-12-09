@@ -6,6 +6,7 @@
 #include <pthread.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cmath>
@@ -64,6 +65,27 @@ Presenter g_presenter;
 // Un present cada vez (g_presenter, su pool y el ritmo). No es el del ejecutor: esperar al fence de hace
 // kPresentSlots frames o a una imagen del swapchain no para a los hilos del juego ni a una reproducción.
 std::mutex g_present_mutex;
+
+// Presentation is outside Executor::run(); keep its host waits visible without changing their order.
+struct PresentStats {
+    std::atomic<uint64_t> show_ns{0}, async_wait_ns{0}, sleep_ns{0}, slot_ns{0}, acquire_ns{0};
+    std::atomic<uint64_t> record_ns{0}, submit_ns{0}, queue_ns{0}, release_ns{0};
+} g_present_stats;
+
+struct PresentTimer {
+    using Clock = std::chrono::steady_clock;
+    std::atomic<uint64_t>* sum;
+    Clock::time_point start;
+    explicit PresentTimer(std::atomic<uint64_t>& total)
+        : sum(NVN_FLAG("perf_stats") ? &total : nullptr), start(sum ? Clock::now() : Clock::time_point{}) {}
+    void stop() {
+        if (!sum) return;
+        sum->fetch_add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count()),
+                       std::memory_order_relaxed);
+        sum = nullptr;
+    }
+    ~PresentTimer() { stop(); }
+};
 
 bool init_presenter(nvn::VkContext& c) {
     if (g_presenter.pool) return true;
@@ -216,6 +238,7 @@ VkResult nvn::Window::queue_image(uint32_t index, const VkPresentTimeGOOGLE* whe
     VkSwapchainPresentFenceInfoEXT fences{VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT};
     if (image.released) {
         if (image.pending) {
+            PresentTimer release_timer(g_present_stats.release_ns);
             VkResult r = vkWaitForFences(c->device, 1, &image.released, VK_TRUE, UINT64_MAX);
             if (r != VK_SUCCESS) return r;
             if ((r = vkResetFences(c->device, 1, &image.released)) != VK_SUCCESS) return r;
@@ -493,6 +516,19 @@ void log_pace(const nvn::Window& w) {
     const uint64_t known = take(d.pipelines_known), known_ns = take(d.pipelines_known_ns);
     const uint64_t translated = take(d.translated_live), translated_ns = take(d.translated_live_ns);
     const uint64_t prefetched = take(d.prefetched), prefetch_ns = take(d.prefetch_ns);
+    const uint64_t show = take(g_present_stats.show_ns), async_wait = take(g_present_stats.async_wait_ns);
+    const uint64_t sleep = take(g_present_stats.sleep_ns), slot = take(g_present_stats.slot_ns);
+    const uint64_t acquire = take(g_present_stats.acquire_ns), record = take(g_present_stats.record_ns);
+    const uint64_t submit = take(g_present_stats.submit_ns), queue = take(g_present_stats.queue_ns);
+    const uint64_t release = take(g_present_stats.release_ns);
+    if (NVN_FLAG("perf_stats")) {
+        const double scale = 1e-6 / std::max<uint64_t>(frames, 1);
+        NVN_LOG("perfil present (host ms/game frame): show %.2f (slot %.2f, acquire %.2f, record+executor lock %.2f, "
+                "submit+queue lock %.2f, queue present+lock %.2f; release fence %.2f overlaps show); "
+                "async wait %.2f, pacing sleep %.2f\n",
+                show * scale, slot * scale, acquire * scale, record * scale, submit * scale, queue * scale,
+                release * scale, async_wait * scale, sleep * scale);
+    }
     std::string slowest;
     uint64_t slowest_ns = 0;
     {
@@ -609,6 +645,7 @@ namespace {
 // NvnSubmit after the pacing, or with asynchronous presentation on the Presenter thread (see nvn::present).
 void show(nvn::Window& w, nvn::ResourceRef<nvn::Texture> source) {
     using namespace nvn;
+    PresentTimer show_timer(g_present_stats.show_ns);
     VkContext* c = vk();
     std::lock_guard present_lock(g_present_mutex);
     if (!w.swapchain || w.rebuild) return;
@@ -624,7 +661,11 @@ void show(nvn::Window& w, nvn::ResourceRef<nvn::Texture> source) {
     g_presenter.next = (g_presenter.next + 1) % kPresentSlots;
 
     if (!slot.usable) return;
-    VkResult r = vkWaitForFences(c->device, 1, &slot.done, VK_TRUE, UINT64_MAX);
+    VkResult r;
+    {
+        PresentTimer slot_timer(g_present_stats.slot_ns);
+        r = vkWaitForFences(c->device, 1, &slot.done, VK_TRUE, UINT64_MAX);
+    }
     if (r != VK_SUCCESS) {
         NVN_LOG("present slot fence: %s\n", vk_result_name(r));
         return;
@@ -636,7 +677,10 @@ void show(nvn::Window& w, nvn::ResourceRef<nvn::Texture> source) {
         if (queued.probe.pending && (&queued == &slot || vkGetFenceStatus(c->device, queued.done) == VK_SUCCESS))
             queued.probe.collect();
     uint32_t image = 0;
-    r = vkAcquireNextImageKHR(c->device, w.swapchain, UINT64_MAX, slot.acquired, VK_NULL_HANDLE, &image);
+    {
+        PresentTimer acquire_timer(g_present_stats.acquire_ns);
+        r = vkAcquireNextImageKHR(c->device, w.swapchain, UINT64_MAX, slot.acquired, VK_NULL_HANDLE, &image);
+    }
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
         if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_SURFACE_LOST_KHR) w.rebuild = true;
         NVN_LOG("vkAcquireNextImageKHR: %s\n", vk_result_name(r));
@@ -659,6 +703,7 @@ void show(nvn::Window& w, nvn::ResourceRef<nvn::Texture> source) {
 
     // El blit lee la imagen de la textura: desde grabarlo hasta enviarlo, con el lock del ejecutor. Así, si el
     // juego la retira, se libera tras un envío del ejecutor posterior a este (va detrás en la cola).
+    PresentTimer record_timer(g_present_stats.record_ns);
     std::unique_lock executor_lock(executor_mutex());
     Texture* t = source.get();
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -692,7 +737,9 @@ void show(nvn::Window& w, nvn::ResourceRef<nvn::Texture> source) {
     si.pCommandBuffers = &slot.cmd;
     si.signalSemaphoreCount = 1;
     si.pSignalSemaphores = &target.ready;
+    record_timer.stop();
     {
+        PresentTimer submit_timer(g_present_stats.submit_ns);
         std::lock_guard queue_lock(vk_queue_mutex());
         r = vkQueueSubmit(c->queue, 1, &si, slot.done);
     }
@@ -709,6 +756,7 @@ void show(nvn::Window& w, nvn::ResourceRef<nvn::Texture> source) {
             static_cast<uint64_t>(generated_ns + lsfg::spacing_ns() + g_lsfg_pacer.margin_ns(c->device, w.swapchain));
     }
     {
+        PresentTimer queue_timer(g_present_stats.queue_ns);
         std::lock_guard queue_lock(vk_queue_mutex());
         r = w.queue_image(image, generated_ns ? &when : nullptr);
     }
@@ -768,7 +816,10 @@ AsyncPresenter g_presenter_thread;
 void nvn::present(Window& w, int index) {
     VkContext* c = vk();
     if (!c || index < 0 || index >= static_cast<int>(w.textures.size())) return;
-    g_presenter_thread.wait_idle();  // (the last frame's present, with asynchronous presentation: done first)
+    {
+        PresentTimer async_timer(g_present_stats.async_wait_ns);
+        g_presenter_thread.wait_idle();  // the last frame's present must finish first
+    }
     ResourceRef<Texture> t;
     {
         std::lock_guard present_lock(g_present_mutex);
@@ -808,7 +859,10 @@ void nvn::present(Window& w, int index) {
         // 16,7 ms le cuenta al juego como uno entero y lo aceleraría un poco.
         const auto early = std::chrono::milliseconds(period_ns > 20'000'000 ? 2 : 0);
         auto now = clock::now();
-        if (now < next - early) std::this_thread::sleep_until(next - early);
+        if (now < next - early) {
+            PresentTimer sleep_timer(g_present_stats.sleep_ns);
+            std::this_thread::sleep_until(next - early);
+        }
         next = std::max(next + period, clock::now() + period / 2);
     }
     capture_loading_present(w.swapchain ? t : nullptr, w.crop);

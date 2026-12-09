@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cassert>
 #include <bitset>
 #include <cerrno>
 #include <cmath>
@@ -1078,6 +1079,11 @@ struct Layout {
     uint64_t memo_epoch = 0;
     VkDescriptorSet memo_set = VK_NULL_HANDLE;
     std::vector<uint64_t> memo_key;
+    // Keep resource positions, so shared layouts still read the current stage's host metadata.
+    std::vector<std::pair<uint32_t, uint32_t>> graphics_buffers;
+    // Fixed set 0 writes: buffers first, then images; only the executor patches their set and data pointers.
+    std::vector<VkWriteDescriptorSet> graphics_writes;
+    size_t graphics_buffer_count = 0;
     // <datos>/templates: los descriptores del set 0 de los draws con vkUpdateDescriptorSetWithTemplate, en el orden en que
     // los escribe draw(); con la firma (binding y tipo de cada uno) que se comprueba en cada uso. Solo el hilo del ejecutor.
     VkDescriptorUpdateTemplate update_template = VK_NULL_HANDLE;
@@ -1885,6 +1891,8 @@ private:
     std::unordered_map<std::string, VkFramebuffer> framebuffers_;
     std::unordered_map<BytesKey<ViewKeyData>, VkImageView, BytesKeyHash<ViewKeyData>> views_;
     std::unordered_map<BytesKey<LayoutKeyData>, Layout, BytesKeyHash<LayoutKeyData>> layouts_;
+    std::map<std::vector<uint64_t>, VkDescriptorSetLayout> set_layouts_;
+    std::map<std::array<uint64_t, 8>, VkPipelineLayout> pipeline_layouts_;
     std::unordered_map<uint64_t, VkPipeline> pipelines_;
     struct DefaultImages { Texture one_d, two_d, three_d, cube; };
     DefaultImages sampled_defaults_, storage_defaults_;
@@ -6749,6 +6757,9 @@ void Executor::publish_storage_writes(const std::vector<BoundImage>& bindings, c
 // A sampled attachment must keep its pre-draw contents while the framebuffer is writable.
 // Keep the full image allocation and coordinates, but copy only the subresources that the view can read.
 Texture* Executor::sample_source(Texture& source, const TextureViewDesc& v, ViewUse use, const cmd::SetRenderTargets& attachments) {
+    bool attached = attachments.depth == &source;
+    for (int i = 0; !attached && i < attachments.count; ++i) attached = attachments.colors[i] == &source;
+    if (!attached) return &source;
     const auto range = view_range(source, v, use);
     auto overlaps = [&](Texture* target, const TextureViewDesc& av) {
         return target == &source && ranges_overlap(range, view_range(source, av, ViewUse::Attachment));
@@ -7334,6 +7345,31 @@ Layout& Executor::layout_for(const nvnshader::Translated* const* shaders, const 
     }
     Layout l;
     l.dynamic = dynamic;
+    if (!shaders[static_cast<int>(Stage::Compute)]) {
+        l.graphics_buffers.reserve(ubos + ssbos);
+        for (uint32_t s = 0; s < kStages; ++s) {
+            if (!shaders[s]) continue;
+            for (uint32_t i = 0; i < shaders[s]->resources.size(); ++i) {
+                const Resource& r = shaders[s]->resources[i];
+                if (r.kind == Resource::UniformBuffer || r.kind == Resource::StorageBuffer)
+                    l.graphics_buffers.emplace_back(s, i);
+            }
+        }
+        l.graphics_writes.reserve(bindings.size());
+        for (const VkDescriptorSetLayoutBinding& b : bindings)
+            if (b.descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
+                b.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ||
+                b.descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC ||
+                b.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC)
+                l.graphics_writes.push_back({VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE,
+                                             b.binding, 0, 1, b.descriptorType, nullptr, nullptr, nullptr});
+        l.graphics_buffer_count = l.graphics_writes.size();
+        for (const VkDescriptorSetLayoutBinding& b : bindings)
+            if (b.descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ||
+                b.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
+                l.graphics_writes.push_back({VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE,
+                                             b.binding, 0, 1, b.descriptorType, nullptr, nullptr, nullptr});
+    }
     static bool logged = false;
     if (!logged) {
         logged = true;
@@ -7343,10 +7379,22 @@ Layout& Executor::layout_for(const nvnshader::Translated* const* shaders, const 
     VkDescriptorSetLayoutCreateInfo si{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     si.bindingCount = static_cast<uint32_t>(bindings.size());
     si.pBindings = bindings.data();
-    if (VkResult r = vkCreateDescriptorSetLayout(vk()->device, &si, nullptr, &l.set); r != VK_SUCCESS) {
-        l.set = VK_NULL_HANDLE;
-        NVN_LOG("vkCreateDescriptorSetLayout (%zu bindings): %s\n", bindings.size(), vk_result_name(r));
+    // Keep declaration order: contents and dynamic offsets use that order when sharing a set across shaders.
+    // These layouts have flags 0, no extension chain and no immutable samplers.
+    std::vector<uint64_t> signature;
+    signature.reserve(bindings.size() * 2);
+    for (const auto& b : bindings) {
+        signature.push_back(uint64_t{b.binding} | static_cast<uint64_t>(b.descriptorType) << 32);
+        signature.push_back(uint64_t{b.descriptorCount} | uint64_t{b.stageFlags} << 32);
     }
+    if (auto it = set_layouts_.find(signature); it != set_layouts_.end()) l.set = it->second;
+    else {
+        if (VkResult r = vkCreateDescriptorSetLayout(vk()->device, &si, nullptr, &l.set); r != VK_SUCCESS) {
+            l.set = VK_NULL_HANDLE;
+            NVN_LOG("vkCreateDescriptorSetLayout (%zu bindings): %s\n", bindings.size(), vk_result_name(r));
+        } else set_layouts_.emplace(std::move(signature), l.set);
+    }
+    if (!l.set) return layouts_[key] = l;
     l.bindless = bindless_layout_locked(shaders);
     VkDescriptorSetLayout sets[3] = {l.set, l.bindless, VK_NULL_HANDLE};
     VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
@@ -7373,7 +7421,18 @@ Layout& Executor::layout_for(const nvnshader::Translated* const* shaders, const 
             l.count_check = true;
         }
     }
-    vkCreatePipelineLayout(vk()->device, &pi, nullptr, &l.pipeline);
+    const std::array<uint64_t, 8> pipeline_signature{
+        pi.setLayoutCount, reinterpret_cast<uint64_t>(sets[0]), reinterpret_cast<uint64_t>(sets[1]),
+        reinterpret_cast<uint64_t>(sets[2]), pi.pushConstantRangeCount,
+        pi.pushConstantRangeCount ? push.stageFlags : 0, pi.pushConstantRangeCount ? push.offset : 0,
+        pi.pushConstantRangeCount ? push.size : 0};
+    if (auto it = pipeline_layouts_.find(pipeline_signature); it != pipeline_layouts_.end()) l.pipeline = it->second;
+    else if (VkResult r = vkCreatePipelineLayout(vk()->device, &pi, nullptr, &l.pipeline); r == VK_SUCCESS)
+        pipeline_layouts_.emplace(pipeline_signature, l.pipeline);
+    else {
+        l.pipeline = VK_NULL_HANDLE;
+        NVN_LOG("vkCreatePipelineLayout: %s\n", vk_result_name(r));
+    }
     return layouts_[key] = l;
 }
 
@@ -8790,12 +8849,10 @@ void Executor::draw(const cmd::Draw& in) {
     auto prof_sub = prof_now();
     // Dynamic offsets are draw state. The buffer handles, ranges, views and
     // samplers in contents identify the reusable set independently of them.
-    static std::vector<VkWriteDescriptorSet> writes;
     static std::vector<VkDescriptorBufferInfo> buffers;
     static std::vector<VkDescriptorImageInfo> images;
     static std::vector<uint32_t> dynamic_offsets;
     static std::vector<uint64_t> contents;  // lo que define el set: buffers y tamaños, vistas y samplers
-    writes.clear();
     buffers.clear();
     images.clear();
     dynamic_offsets.clear();
@@ -8814,114 +8871,111 @@ void Executor::draw(const cmd::Draw& in) {
     images.reserve(std::max<size_t>(textures.size(), kStages * (kMaxTextures + kMaxImages)) + kStages * 8);
     const VkDeviceSize ubo_align = std::max<VkDeviceSize>(context.props.limits.minUniformBufferOffsetAlignment, 16);
     const VkDeviceSize ssbo_align = std::max<VkDeviceSize>(context.props.limits.minStorageBufferOffsetAlignment, 16);
-    for (int s = 0; s < kStages; s++) {
-        if (!st_.stages[s]) continue;
-        for (const Resource& r : st_.stages[s]->shader.resources) {
-            if (r.kind != Resource::UniformBuffer && r.kind != Resource::StorageBuffer) continue;
-            BufferRange range{};
-            const void* src = nullptr;
-            if (r.kind == Resource::StorageBuffer) {
-                const uint32_t base = kGraphicsStorageBase + kGraphicsStorageStride * s;
-                if (r.cbuf_index == 0 && r.cbuf_offset >= base && r.cbuf_offset < base + 16 * kMaxStorage)
-                    range = st_.bindings[s].storage[(r.cbuf_offset - base) / 16];
-                if (r.is_written && range.address) {
-                    static int logged = 0;
-                    if (frame_ == trace_frame_ && range.size == 20 && d.index_type >= 0)  // DEPURACIÓN: args de la compactación
-                        prepass_args_[range.address] = {d.index_address, static_cast<uint32_t>(d.count), d.index_type};
-                    if (s == static_cast<int>(Stage::Geometry) && range.size == 20 && d.index_type >= 0 && !d.indirect) {
-                        culled_draws_[range.address] = {d, frame_};
-                        const_cast<ProgramStage*>(st_.stages[s])->compaction_gs = true;
-                    }
-                    if (frame_ == trace_frame_)
-                        NVN_LOG("F SSBO escrito %#llx+%llu\n", static_cast<unsigned long long>(range.address),
-                                static_cast<unsigned long long>(range.size));
-                    if (logged++ < 4)
-                        NVN_LOG("SSBO escrito desde un shader %s: %#llx+%llu, se queda en la GPU\n",
-                                nvnshader::stage_name(static_cast<Stage>(s)), static_cast<unsigned long long>(range.address),
-                                static_cast<unsigned long long>(range.size));
+    for (const auto& [s, index] : l.graphics_buffers) {
+        const Resource& r = st_.stages[s]->shader.resources[index];
+        BufferRange range{};
+        const void* src = nullptr;
+        if (r.kind == Resource::StorageBuffer) {
+            const uint32_t base = kGraphicsStorageBase + kGraphicsStorageStride * s;
+            if (r.cbuf_index == 0 && r.cbuf_offset >= base && r.cbuf_offset < base + 16 * kMaxStorage)
+                range = st_.bindings[s].storage[(r.cbuf_offset - base) / 16];
+            if (r.is_written && range.address) {
+                static int logged = 0;
+                if (frame_ == trace_frame_ && range.size == 20 && d.index_type >= 0)  // DEPURACIÓN: args de la compactación
+                    prepass_args_[range.address] = {d.index_address, static_cast<uint32_t>(d.count), d.index_type};
+                if (s == static_cast<int>(Stage::Geometry) && range.size == 20 && d.index_type >= 0 && !d.indirect) {
+                    culled_draws_[range.address] = {d, frame_};
+                    const_cast<ProgramStage*>(st_.stages[s])->compaction_gs = true;
                 }
+                if (frame_ == trace_frame_)
+                    NVN_LOG("F SSBO escrito %#llx+%llu\n", static_cast<unsigned long long>(range.address),
+                            static_cast<unsigned long long>(range.size));
+                if (logged++ < 4)
+                    NVN_LOG("SSBO escrito desde un shader %s: %#llx+%llu, se queda en la GPU\n",
+                            nvnshader::stage_name(static_cast<Stage>(s)), static_cast<unsigned long long>(range.address),
+                            static_cast<unsigned long long>(range.size));
             }
-            if (r.kind == Resource::UniformBuffer) {
-                int index = static_cast<int>(r.cbuf_index) - static_cast<int>(kUniformBankBase);
-                if (index >= 0 && index < kMaxUniforms) range = st_.bindings[s].uniforms[index];
-                if (r.cbuf_index == kShaderConstantsBank)
-                    range = {st_.stages[s]->constants, st_.stages[s]->constants_size};
-                if (r.cbuf_index == kTextureHandleBank) {
-                    // c2 leído como datos: algunos shaders comprueban o combinan los handles (textura en
-                    // 0x168 + 8·i, sampler separado en 0x568 + 8·i, y los combinan con OR). Con ceros
-                    // tomaban el camino "sin textura" y el material salía negro.
-                    range.size = 0x700;
-                }
-                if (r.cbuf_index == 0) range.size = kGraphicsDriverSize;
+        }
+        if (r.kind == Resource::UniformBuffer) {
+            int index = static_cast<int>(r.cbuf_index) - static_cast<int>(kUniformBankBase);
+            if (index >= 0 && index < kMaxUniforms) range = st_.bindings[s].uniforms[index];
+            if (r.cbuf_index == kShaderConstantsBank)
+                range = {st_.stages[s]->constants, st_.stages[s]->constants_size};
+            if (r.cbuf_index == kTextureHandleBank) {
+                // c2 leído como datos: algunos shaders comprueban o combinan los handles (textura en
+                // 0x168 + 8·i, sampler separado en 0x568 + 8·i, y los combinan con OR). Con ceros
+                // tomaban el camino "sin textura" y el material salía negro.
+                range.size = 0x700;
             }
-            if (!src && range.address) src = reinterpret_cast<const void*>(range.address);
-            if (range.address) note_read(r.kind == Resource::UniformBuffer ? 2 : 3, range.address, range.size);
-            VkDeviceSize size = std::min<VkDeviceSize>(range.size ? range.size : 256,
-                                                       r.kind == Resource::UniformBuffer ? 65536 : kStagingChunk);
-            if (r.kind == Resource::UniformBuffer && r.cbuf_index < 18) {  // solo lo que lee el shader
-                uint32_t used = st_.stages[s]->shader.constant_buffer_used[r.cbuf_index];
-                if (used) size = std::min<VkDeviceSize>(size, (used + 15) & ~15u);
-            }
-            VkDeviceSize ov_offset = 0;
-            const bool driver_c0 = r.kind == Resource::UniformBuffer && r.cbuf_index == 0;
-            const bool driver_c2 = r.kind == Resource::UniformBuffer && r.cbuf_index == kTextureHandleBank;
-            const bool from_game = !driver_c0 && !driver_c2 && src == reinterpret_cast<const void*>(range.address) && range.size;
-            if (vigilar_nan_ && from_game && r.kind == Resource::StorageBuffer && r.is_written) {  // DEPURACIÓN
-                const ProgramStage* vsp = st_.stages[static_cast<int>(Stage::Vertex)];
-                const ProgramStage* fsp = st_.stages[static_cast<int>(Stage::Fragment)];
-                char b[128];
-                snprintf(b, sizeof b, "draw (vs %016llx ps %016llx, etapa %s), frame %llu",
-                         static_cast<unsigned long long>(vsp ? vsp->print : 0), static_cast<unsigned long long>(fsp ? fsp->print : 0),
-                         nvnshader::stage_name(static_cast<Stage>(s)), static_cast<unsigned long long>(frame_));
-                writer_ = b;
-            }
-            // Con el pase abierto make_overlay no copia: las uniones ya las hizo prepare_draw_overlays.
-            const Overlay* ov = !from_game ? nullptr
-                                : r.kind == Resource::StorageBuffer && r.is_written
-                                    ? make_overlay(range.address, size, &ov_offset, false)
-                                    : find_overlay(range.address, size, &ov_offset);
-            if (ov && r.kind == Resource::StorageBuffer && r.is_written) note_overlay_written(range.address, kWrittenByGraphics);
-            if (vigilar_nan_ && from_game && !ov && r.kind == Resource::StorageBuffer) note_partial_read("un draw", range.address, size);
-            if (frame_ == trace_frame_ && r.kind == Resource::StorageBuffer && !r.is_written) {  // DEPURACIÓN
-                std::string vals;
-                char b[24];
-                if (ov && ov->data)
-                    for (size_t i = 0; i < std::min<size_t>(size / 4, 8); i++)
-                        snprintf(b, sizeof b, " %.4g", reinterpret_cast<const float*>(ov->data + (ov_offset - ov->offset))[i]), vals += b;
-                NVN_LOG("F SSBO leído %#llx+%llu: %s%s\n", static_cast<unsigned long long>(range.address),
-                        static_cast<unsigned long long>(size), ov ? "de la GPU, último valor:" : "de la memoria", vals.c_str());
-            }
-            VkDeviceSize mirror_offset = 0;
-            const Mirror* mir = !ov && from_game && r.kind == Resource::StorageBuffer && !r.is_written
-                                    ? mirror(range.address, range.size, &mirror_offset, false)
-                                    : nullptr;
-            if (driver_c0) {
-                auto a = graphics_c0(size, ubo_align);
-                if (!a.data) return;
-                push_buffer(a.buffer, a.offset, size);
-            } else if (driver_c2) {
-                auto a = graphics_c2(s, size, ubo_align);
-                if (!a.data) return;
-                push_buffer(a.buffer, a.offset, size);
-            } else if (ov) {
-                push_buffer(ov->buffer, ov_offset, size);
-            } else if (mir) {
-                push_buffer(mir->buffer, mirror_offset, range.size);
-            } else if (const auto* hit = from_game ? copied_.find(range.address, size) : nullptr) {
-                push_buffer(hit->first, hit->second, size);  // ya copiado en este envío
-            } else {
-                if (from_game && size >= (4u << 20) && NVN_FLAG("measure_changes")) measure_changes(range.address, range.size);
-                Staging::Alloc a = staging_->alloc(size, r.kind == Resource::UniformBuffer ? ubo_align : ssbo_align);
-                if (!a.data) return;
-                if (src && range.size)
-                    memcpy(a.data, src, size);
-                else
-                    memset(a.data, 0, size);
-                prof_copied_bytes_ += size;
-                note_copy(range.address, size, r.kind == Resource::StorageBuffer, s);
-                if (from_game) copied_.insert(range.address, size, a.buffer, a.offset);
-                push_buffer(a.buffer, a.offset, size);
-            }
+            if (r.cbuf_index == 0) range.size = kGraphicsDriverSize;
+        }
+        if (!src && range.address) src = reinterpret_cast<const void*>(range.address);
+        if (range.address) note_read(r.kind == Resource::UniformBuffer ? 2 : 3, range.address, range.size);
+        VkDeviceSize size = std::min<VkDeviceSize>(range.size ? range.size : 256,
+                                                   r.kind == Resource::UniformBuffer ? 65536 : kStagingChunk);
+        if (r.kind == Resource::UniformBuffer && r.cbuf_index < 18) {  // solo lo que lee el shader
+            uint32_t used = st_.stages[s]->shader.constant_buffer_used[r.cbuf_index];
+            if (used) size = std::min<VkDeviceSize>(size, (used + 15) & ~15u);
+        }
+        VkDeviceSize ov_offset = 0;
+        const bool driver_c0 = r.kind == Resource::UniformBuffer && r.cbuf_index == 0;
+        const bool driver_c2 = r.kind == Resource::UniformBuffer && r.cbuf_index == kTextureHandleBank;
+        const bool from_game = !driver_c0 && !driver_c2 && src == reinterpret_cast<const void*>(range.address) && range.size;
+        if (vigilar_nan_ && from_game && r.kind == Resource::StorageBuffer && r.is_written) {  // DEPURACIÓN
+            const ProgramStage* vsp = st_.stages[static_cast<int>(Stage::Vertex)];
+            const ProgramStage* fsp = st_.stages[static_cast<int>(Stage::Fragment)];
+            char b[128];
+            snprintf(b, sizeof b, "draw (vs %016llx ps %016llx, etapa %s), frame %llu",
+                     static_cast<unsigned long long>(vsp ? vsp->print : 0), static_cast<unsigned long long>(fsp ? fsp->print : 0),
+                     nvnshader::stage_name(static_cast<Stage>(s)), static_cast<unsigned long long>(frame_));
+            writer_ = b;
+        }
+        // Con el pase abierto make_overlay no copia: las uniones ya las hizo prepare_draw_overlays.
+        const Overlay* ov = !from_game ? nullptr
+                            : r.kind == Resource::StorageBuffer && r.is_written
+                                ? make_overlay(range.address, size, &ov_offset, false)
+                                : find_overlay(range.address, size, &ov_offset);
+        if (ov && r.kind == Resource::StorageBuffer && r.is_written) note_overlay_written(range.address, kWrittenByGraphics);
+        if (vigilar_nan_ && from_game && !ov && r.kind == Resource::StorageBuffer) note_partial_read("un draw", range.address, size);
+        if (frame_ == trace_frame_ && r.kind == Resource::StorageBuffer && !r.is_written) {  // DEPURACIÓN
+            std::string vals;
+            char b[24];
+            if (ov && ov->data)
+                for (size_t i = 0; i < std::min<size_t>(size / 4, 8); i++)
+                    snprintf(b, sizeof b, " %.4g", reinterpret_cast<const float*>(ov->data + (ov_offset - ov->offset))[i]), vals += b;
+            NVN_LOG("F SSBO leído %#llx+%llu: %s%s\n", static_cast<unsigned long long>(range.address),
+                    static_cast<unsigned long long>(size), ov ? "de la GPU, último valor:" : "de la memoria", vals.c_str());
+        }
+        VkDeviceSize mirror_offset = 0;
+        const Mirror* mir = !ov && from_game && r.kind == Resource::StorageBuffer && !r.is_written
+                                ? mirror(range.address, range.size, &mirror_offset, false)
+                                : nullptr;
+        if (driver_c0) {
+            auto a = graphics_c0(size, ubo_align);
+            if (!a.data) return;
+            push_buffer(a.buffer, a.offset, size);
+        } else if (driver_c2) {
+            auto a = graphics_c2(s, size, ubo_align);
+            if (!a.data) return;
+            push_buffer(a.buffer, a.offset, size);
+        } else if (ov) {
+            push_buffer(ov->buffer, ov_offset, size);
+        } else if (mir) {
+            push_buffer(mir->buffer, mirror_offset, range.size);
+        } else if (const auto* hit = from_game ? copied_.find(range.address, size) : nullptr) {
+            push_buffer(hit->first, hit->second, size);  // ya copiado en este envío
+        } else {
+            if (from_game && size >= (4u << 20) && NVN_FLAG("measure_changes")) measure_changes(range.address, range.size);
+            Staging::Alloc a = staging_->alloc(size, r.kind == Resource::UniformBuffer ? ubo_align : ssbo_align);
+            if (!a.data) return;
+            if (src && range.size)
+                memcpy(a.data, src, size);
+            else
+                memset(a.data, 0, size);
+            prof_copied_bytes_ += size;
+            note_copy(range.address, size, r.kind == Resource::StorageBuffer, s);
+            if (from_game) copied_.insert(range.address, size, a.buffer, a.offset);
+            push_buffer(a.buffer, a.offset, size);
         }
     }
     prof_mark_sub(0, prof_sub);
@@ -8985,23 +9039,16 @@ void Executor::draw(const cmd::Draw& in) {
                     images.push_back({reinterpret_cast<VkSampler>(contents[k + 1]),
                                       reinterpret_cast<VkImageView>(contents[k]), VK_IMAGE_LAYOUT_GENERAL});
             }
-            size_t buffer_index = 0;
-            for (const ProgramStage* stage : st_.stages) {
-                if (!stage) continue;
-                for (const Resource& r : stage->shader.resources) {
-                    if (r.kind != Resource::UniformBuffer && r.kind != Resource::StorageBuffer) continue;
-                    const auto type = r.kind == Resource::UniformBuffer
-                        ? (dynamic ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
-                        : (dynamic ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
-                    writes.push_back({VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, r.binding, 0, 1, type,
-                                      nullptr, &buffers[buffer_index++], nullptr});
-                }
+            auto& writes = l.graphics_writes;
+            assert(l.graphics_buffer_count == buffers.size() && writes.size() == buffers.size() + images.size());
+            for (size_t i = 0; i < buffers.size(); ++i) {
+                writes[i].dstSet = set;
+                writes[i].pBufferInfo = &buffers[i];
             }
-            for (size_t i = 0; i < textures.size(); ++i) {
-                const Resource& r = *textures[i].r;
-                const auto type = r.kind == Resource::Image ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-                writes.push_back({VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, r.binding, 0, 1, type,
-                                  &images[i], nullptr, nullptr});
+            for (size_t i = 0; i < images.size(); ++i) {
+                auto& w = writes[buffers.size() + i];
+                w.dstSet = set;
+                w.pImageInfo = &images[i];
             }
             if (templates_ && update_with_template(l, set, writes)) {
                 if (prof_timing_) fine_.set_templates++;
@@ -12429,11 +12476,16 @@ void Executor::profile_frame() {
     prof_mirror_bytes_ = 0;
     prof_direct_bytes_ = 0;
     prof_mirror_preloads_ = 0;
-    size_t bindless_layouts = 0;
+    size_t bindless_layouts = 0, shader_layouts = 0, set_layouts = 0, pipeline_layouts = 0;
     {
         std::lock_guard objects_lock(objects_mutex_);
         bindless_layouts = bindless_layouts_.size();
+        shader_layouts = layouts_.size();
+        set_layouts = set_layouts_.size();
+        pipeline_layouts = pipeline_layouts_.size();
     }
+    NVN_LOG("perfil layouts: %zu shader combinations, %zu shared set 0 layouts, %zu shared pipeline layouts\n",
+            shader_layouts, set_layouts, pipeline_layouts);
     NVN_LOG("perfil bindless: %.1f sets del set 1 armados por frame (%.2f ms cada uno), %.1f texturas del juego por set; "
             "%zu layouts; %.1f sets por frame reutilizados por contenido, %.1f from the submit's memo\n",
             prof_bindless_sets_ / double(period),
