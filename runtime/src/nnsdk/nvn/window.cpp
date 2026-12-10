@@ -842,9 +842,9 @@ void nvn::present(Window& w, int index) {
         static int64_t logged_period = 0;
         const int cap = fps_cap();
         const float game_fps = game_max_fps(cap);
-        // Con límite, el frame dura lo que pide (lo que el juego tenga de MaxFps; sin su reloj, el límite tal cual); sin él,
-        // el intervalo de NVN que pide el juego (x 16,7 ms)
-        const float fps = cap ? (game_fps > 0.0f ? game_fps : static_cast<float>(cap)) : 0.0f;
+        // El MaxFps 60 verificado también puede venir de un cheat; sin límite del menú, no frenarlo con el intervalo NVN.
+        const float fps = cap ? (game_fps > 0.0f ? game_fps : static_cast<float>(cap))
+                              : (game_fps == 60.0f ? game_fps : 0.0f);
         const int64_t period_ns = fps > 0.0f ? static_cast<int64_t>(1e9 / fps) : 16'666'667LL * std::max(w.present_interval, 1);
         g_frame_period_ns.store(period_ns, std::memory_order_relaxed);
         dynamic_resolution(period_ns);

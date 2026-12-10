@@ -74,7 +74,6 @@ final class SettingsMenu implements RiseOptionalModules.Menu {
     }
 
     private final boolean chinese;
-    private int expandedWheel = -1;
     private final String[] mapNames;
 
     public String tr(String english, String simplifiedChinese) {
@@ -155,6 +154,7 @@ final class SettingsMenu implements RiseOptionalModules.Menu {
     }
 
     public void changed() { activity.refresh(); }
+    public void rebuild() { build(); }
     public Ini ini() { return ini; }
     public Controls controls() { return cfg; }
     public android.content.Context context() { return activity; }
@@ -1216,36 +1216,6 @@ final class SettingsMenu implements RiseOptionalModules.Menu {
         if (!cfg.shown[Controls.Ctl.RSTICK.ordinal()] && !cfg.cameraSwipe)
             note(tr("The right stick is hidden and camera swipe is off: nothing on the screen turns the camera. Show the stick "
                     + "in Edit layout, or turn camera swipe on.", "右摇杆已隐藏，滑动视角也已关闭。若要用触屏转动镜头，请在编辑布局中显示右摇杆，或开启滑动视角。"));
-        buildActionWheels();
-    }
-
-    private void buildActionWheels() {
-        header(tr("Action wheels", "动作轮盘"));
-        String[] wheelNames = {"A", "X", "ZR"};
-        String[] directions = {tr("Up", "上"), tr("Right", "右"), tr("Down", "下"), tr("Left", "左")};
-        String[] mappings = new String[Controls.COMBOS + 1];
-        mappings[0] = tr("None", "无");
-        for (int i = 1; i < mappings.length; i++) mappings[i] = comboName(i - 1);
-        for (int wheel = 0; wheel < Controls.WHEELS; wheel++) {
-            final int w = wheel;
-            row(tr(wheelNames[w] + " wheel", wheelNames[w] + " 轮盘"),
-                    (cfg.wheelEnabled[w] ? tr("On", "开") : tr("Off", "关")) + (expandedWheel == w ? "  ▴" : "  ▾"),
-                    tr("Tap to show or hide the switch and four directions.", "点击展开或收起开关和四个方向。"),
-                    v -> { expandedWheel = expandedWheel == w ? -1 : w; build(); }, false);
-            if (expandedWheel != w) continue;
-            toggle(tr("Enable wheel", "启用轮盘"),
-                    tr("Slide from the main button to a branch, or tap an open branch.", "从主键滑向分支，或点按已展开的分支。"),
-                    () -> cfg.wheelEnabled[w] ? 1 : 0,
-                    v -> { cfg.wheelEnabled[w] = v != 0; build(); });
-            cfg.optional().wheelSettings(this, w);
-            for (int branch = 0; branch < Controls.WHEEL_BUTTONS; branch++) {
-                final int b = branch;
-                choice(tr(wheelNames[w] + " · " + directions[b], wheelNames[w] + " · " + directions[b]),
-                        tr("The combo to press in this direction.", "设置此方向触发的组合键。"), mappings,
-                        () -> Math.max(0, Math.min(Controls.COMBOS, cfg.wheelCombo[w][b])),
-                        v -> cfg.wheelCombo[w][b] = v);
-            }
-        }
     }
 
     private void showLayoutPresets() {
@@ -1375,8 +1345,8 @@ final class SettingsMenu implements RiseOptionalModules.Menu {
         if (cfg.optional().standaloneCombosVisible()) note(tr("A combo presses several buttons at once: with its button on the screen, or with one (or two) of the controller's. "
                 + "The layout editor's Add and Copy as a new button make combos too, so every added button can be fired "
                 + "from a controller.", "组合键可同时按下多个按键，用触屏或手柄上的一至两个按键触发。布局编辑器中添加或复制的按键也可在此绑定。"));
-        else note(tr("Combos are used by the four branches under A, X and ZR. Choose their assignments in Touch controls → Action wheels; controller and keyboard bindings still work.",
-                "组合键通过 A、X、ZR 主键下的四个分支触发；在「触控 → 动作轮盘」中设置分支映射，实体手柄和键盘绑定继续生效。"));
+        else note(tr("Independent combo buttons are off. Enable them below, or use wheel branches when enabled under Touch controls → Action wheels. Controller and keyboard bindings still work.",
+                "独立组合键按键已关闭，可在下方开启；轮盘入口开启时也可通过分支触发，在「触控 → 动作轮盘」中设置映射。实体手柄和键盘绑定继续生效。"));
         for (int i = 0; i < Controls.COMBOS; i++) {
             final int k = i;
             String value = cfg.combo[k] == 0 ? tr("None", "无")
@@ -2266,7 +2236,7 @@ final class SettingsMenu implements RiseOptionalModules.Menu {
 
     // ---- rows -----------------------------------------------------------------------------------------------------------
 
-    private void header(String title) {
+    public void header(String title) {
         TextView t = text(title, 18, GOLD, true);
         t.setTypeface(Typeface.create(Typeface.SERIF, Typeface.BOLD));
         t.setPadding(dp(4), dp(16), 0, dp(4));

@@ -21,6 +21,8 @@ final class RiseOptionalModules {
         void number(String title, String help, int lo, int hi, int step, String suffix, IntSupplier get, IntConsumer set);
         void choice(String title, String help, String[] options, IntSupplier get, IntConsumer set);
         void action(String title, String help, Runnable action);
+        default void header(String title) {}
+        default void rebuild() {}
         Ini ini();
         Controls controls();
         Context context();
@@ -61,12 +63,14 @@ final class RiseOptionalModules {
         long rideButtons(boolean held, int state) { return 0; }
         long controlButtons(Controls.Ctl control, int state, long buttons) { return buttons; }
         boolean wirebugControlsEnabled() { return false; }
+        boolean screenGestureAEnabled(int state) { return true; }
         long interactionButtons(long buttons, int state, long now) { return buttons; }
         Bitmap branchIcon(Controls.Ctl owner, int branch) { return null; }
         long[] padCombos() { return new long[0]; }
         long[] keyCombos() { return new long[0]; }
         boolean controlsVisible() { return true; }
         boolean standaloneCombosVisible() { return true; }
+        boolean actionWheelsEnabled() { return false; }
         boolean wheelGlowEnabled() { return false; }
         int wheelGlowStyle() { return 0; }
         void wheelSettings(Menu ui, int wheel) {}
@@ -88,7 +92,7 @@ final class RiseOptionalModules {
             "RiseBindlessArraysModule", "RiseMesaCacheModule", "RiseBakedDriverModule", "RiseWheelGlowModule",
             "RiseControlsExportModule", "RiseHudProbeModule", "RisePalamuteRide", "RiseBowStickX", "RiseComboBranchesOnly",
             "RiseWirebugMode", "RiseWheelCameraSwipe", "RiseHudAdjustmentModule",
-            "RisePowerHudModule"};
+            "RisePowerHudModule", "RiseWheelCombosModule", "RiseQuestTouchA"};
     static final Module ACTION_BARS = loadActionBars();
     static final RiseOptionalModules EMPTY = new RiseOptionalModules();
     private final ArrayList<Module> modules = new ArrayList<>();
@@ -200,6 +204,10 @@ final class RiseOptionalModules {
         for (Module m : modules) buttons |= m.rideButtons(held, state);
         return buttons;
     }
+    boolean screenGestureAEnabled(int state) {
+        for (Module m : modules) if (!m.screenGestureAEnabled(state)) return false;
+        return true;
+    }
     long interactionButtons(long buttons, int state, long now) {
         for (Module m : modules) buttons = m.interactionButtons(buttons, state, now);
         return buttons;
@@ -228,6 +236,7 @@ final class RiseOptionalModules {
     long[] keyCombos() { return bindings(true); }
     boolean controlsVisible() { for (Module m : modules) if (!m.controlsVisible()) return false; return true; }
     boolean standaloneCombosVisible() { for (Module m : modules) if (!m.standaloneCombosVisible()) return false; return true; }
+    boolean actionWheelsEnabled() { for (Module m : modules) if (m.actionWheelsEnabled()) return true; return false; }
     boolean wheelGlowEnabled() { for (Module m : modules) if (m.wheelGlowEnabled()) return true; return false; }
     int wheelGlowStyle() { for (Module m : modules) if (m.wheelGlowEnabled()) return m.wheelGlowStyle(); return 0; }
     void wheelOpened(int wheel, long now) { for (Module m : modules) m.wheelOpened(wheel, now); }

@@ -372,17 +372,9 @@ final class TouchPad extends View {
         for (int i = 0; i < WHEEL_CONTROLS.length; i++) if (WHEEL_CONTROLS[i] == c) return i;
         return -1;
     }
-    private boolean wheelCombo(Ctl c) {
-        if (!c.combo()) return false;
-        int slot = c.comboIndex() + 1;
-        for (int wheel = 0; wheel < WHEEL_CONTROLS.length; wheel++)
-            if (cfg.wheelEnabled[wheel])
-                for (int mapping : cfg.wheelCombo[wheel]) if (mapping == slot) return true;
-        return false;
-    }
     private boolean isWheel(Ctl c) {
         int i = wheelIndex(c);
-        return i >= 0 && cfg.wheelEnabled[i];
+        return i >= 0 && cfg.optional().actionWheelsEnabled() && cfg.wheelEnabled[i];
     }
     private boolean wheelOpen(int i) {
         if (!isWheel(WHEEL_CONTROLS[i]) || !active(WHEEL_CONTROLS[i])) return false;
@@ -391,11 +383,12 @@ final class TouchPad extends View {
         return cfg.optional().wheelOpen(i, SystemClock.uptimeMillis());
     }
     private long wheelButton(int wheel, int branch) {
+        if (!cfg.optional().actionWheelsEnabled()) return 0;
         return RiseTouchWheel.button(cfg.wheelCombo[wheel], branch, cfg.combo);
     }
     private void openWheel(Ctl owner) {
         int k = wheelIndex(owner);
-        if (k < 0 || !cfg.wheelEnabled[k]) return;
+        if (!isWheel(owner)) return;
         if (!wheelOpen(k)) wheelOpenedAt[k] = SystemClock.uptimeMillis();
         cfg.optional().wheelOpened(k, wheelOpenedAt[k]);
         scheduleWheelExpiry();
@@ -458,7 +451,6 @@ final class TouchPad extends View {
         if (c == Ctl.AUTO_RUN_R && cfg.optional().autoRunState() < 0) return false;
         if (c == Ctl.MOD && !modsAvailable) return false;
         if (c.combo() && !cfg.optional().standaloneCombosVisible()) return false;
-        if (c.combo() && wheelCombo(c) && !editing) return false;
         if (c.combo() && cfg.combo[c.comboIndex()] == 0) return false;
         return cfg.shown[c.ordinal()] || editing;
     }
@@ -747,12 +739,16 @@ final class TouchPad extends View {
                         long tap = f.gesture.up(e.getX(i), e.getY(i), SystemClock.uptimeMillis(), all, f.camera);
                         host.touchPoint(tap != 0 || all ? MotionEvent.ACTION_CANCEL : MotionEvent.ACTION_UP,
                                 e.getX(i), e.getY(i), timeNs, getWidth(), getHeight());
-                        if (tap != 0) { tapInput.add(tap, SystemClock.uptimeMillis()); host.tick(); }
+                        if (tap != 0 && cfg.optional().screenGestureAEnabled(gameState)) {
+                            tapInput.add(tap, SystemClock.uptimeMillis()); host.tick();
+                        }
                     } else if (!editing && f.ctl != null) {
                         release(f, !all);
                     } else if (f.gesture.active()) {
                         long tap = f.gesture.up(e.getX(i), e.getY(i), SystemClock.uptimeMillis(), all, f.camera);
-                        if (tap != 0) { tapInput.add(tap, SystemClock.uptimeMillis()); host.tick(); }
+                        if (tap != 0 && cfg.optional().screenGestureAEnabled(gameState)) {
+                            tapInput.add(tap, SystemClock.uptimeMillis()); host.tick();
+                        }
                     }
                     releaseButtonCamera(f);
                     f.gesture.cancel();
@@ -1018,7 +1014,11 @@ final class TouchPad extends View {
         publishHudLayout();
         long now = SystemClock.uptimeMillis();
         radial.update(now, inputActive && !editing && radialVisible);
-        long buttons = pulse | tapInput.buttons(now);
+        long buttons = pulse;
+        if (tapInput.active()) {
+            if (cfg.optional().screenGestureAEnabled(gameState)) buttons |= tapInput.buttons(now);
+            else tapInput.cancel();
+        }
         long interaction = 0;
         boolean rideHeld = false;
         if (!editing)
@@ -1037,7 +1037,7 @@ final class TouchPad extends View {
                 if (f.wheelBranch >= 0 && !f.wheelTapSelected) buttons |= wheelButton(wheelIndex(Ctl.A), f.wheelBranch);
             } else buttons |= cfg.optional().controlButtons(f.ctl, gameState, f.mask);
             long gesture = f.gesture.buttons(now);
-            interaction |= gesture & Controls.A;
+            if ((gesture & Controls.A) != 0 && cfg.optional().screenGestureAEnabled(gameState)) interaction |= Controls.A;
             buttons |= gesture & ~Controls.A;
             if (f.ctl == Ctl.LSTICK) on |= 1;
             if (f.ctl == Ctl.RSTICK) on |= 2;

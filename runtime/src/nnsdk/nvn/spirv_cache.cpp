@@ -274,8 +274,9 @@ void Cache::write_loop() {
         const uint64_t offset = file_bytes_;
         const int fd = fd_;
         const uint32_t magic = kRecordMagic, length = static_cast<uint32_t>(it->second.size());
-        const uint64_t sum = fnv(it->second.data(), it->second.size());
+        const size_t payload_size = it->second.size();
         record.resize(static_cast<size_t>(size));
+        uint64_t sum = 0;  // filled after releasing the cache lock
         memcpy(record.data(), &magic, 4);
         memcpy(record.data() + 4, &length, 4);
         memcpy(record.data() + 8, &key.a, 8);
@@ -283,6 +284,8 @@ void Cache::write_loop() {
         memcpy(record.data() + 24, &sum, 8);
         memcpy(record.data() + kRecordHeader, it->second.data(), it->second.size());  // (only this thread erases it)
         lock.unlock();
+        sum = fnv(record.data() + kRecordHeader, payload_size);
+        memcpy(record.data() + 24, &sum, 8);
         const bool ok = write_all(fd, record.data(), record.size(), static_cast<off_t>(offset));
         lock.lock();
         writing_ = false;
@@ -318,11 +321,11 @@ bool Cache::find(const Key& key, nvnshader::Translated& out) {
     const uint32_t length = it->second.second;
     const int fd = read_fd_;
     lock.unlock();
-    std::vector<uint8_t> bytes(length);
+    std::vector<uint8_t> bytes(static_cast<size_t>(length) + 8);
     uint64_t sum = 0;
-    const bool ok = read_all(fd, reinterpret_cast<uint8_t*>(&sum), 8, static_cast<off_t>(offset - 8)) &&
-                    read_all(fd, bytes.data(), length, static_cast<off_t>(offset)) &&
-                    fnv(bytes.data(), length) == sum && deserialize(bytes.data(), length, out);
+    const bool read = read_all(fd, bytes.data(), bytes.size(), static_cast<off_t>(offset - 8));
+    if (read) memcpy(&sum, bytes.data(), 8);
+    const bool ok = read && fnv(bytes.data() + 8, length) == sum && deserialize(bytes.data() + 8, length, out);
     lock.lock();
     if (!ok) {  // a broken record: forgotten, so a new translation of it is written again
         if (const auto again = index_.find(key); again != index_.end() && again->second.first == offset) index_.erase(again);

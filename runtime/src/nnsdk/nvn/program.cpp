@@ -607,7 +607,17 @@ bool translate_stage(nvn::ProgramStage& out, uint64_t previous_stores = ~0ull, i
         if (!got && t_cache_only && out.shader.stage == nvnshader::Stage::Compute) {
             t_async_opt_missed = true;
         } else if (!got) {
-            got = nvnshader::translate(reinterpret_cast<const uint8_t*>(out.code), bound, opt, optimized);
+            if (!keep) {
+                optimized = out.shader;
+                const auto start = std::chrono::steady_clock::now();
+                optimized.spirv_opt_from = static_cast<uint32_t>(optimized.spirv.size());
+                optimized.spirv_opt = nvnshader::optimize_spirv(optimized.spirv, optimized.spirv_opt_error) ? 1 : -1;
+                optimized.spirv_opt_us = static_cast<uint32_t>(
+                    std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());
+                got = true;  // optimize_spirv leaves the original SPIR-V intact when it fails.
+            } else {
+                got = nvnshader::translate(reinterpret_cast<const uint8_t*>(out.code), bound, opt, optimized);
+            }
             if (got) {
                 note_spirv_opt(print, optimized);
                 if (opt_cacheable) nvn::spirv_cache::global().insert(opt_key, optimized);

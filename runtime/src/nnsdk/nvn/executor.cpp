@@ -1081,6 +1081,8 @@ struct Layout {
     std::vector<uint64_t> memo_key;
     // Keep resource positions, so shared layouts still read the current stage's host metadata.
     std::vector<std::pair<uint32_t, uint32_t>> graphics_buffers;
+    std::vector<std::pair<uint32_t, uint32_t>> graphics_images;
+    std::vector<std::pair<uint32_t, uint32_t>> graphics_storage;
     // Fixed set 0 writes: buffers first, then images; only the executor patches their set and data pointers.
     std::vector<VkWriteDescriptorSet> graphics_writes;
     size_t graphics_buffer_count = 0;
@@ -2421,7 +2423,7 @@ private:
     const Overlay* merge_overlays(uint64_t address, uint64_t size, VkDeviceSize* offset, bool for_read);
     // Antes del render pass de un draw: los overlays de lo que escribe (y de los SSBO que lee y caen en parte en lo de la
     // GPU), unidos ya, para que dentro del pase make_overlay/find_overlay los encuentren sin copiar nada.
-    void prepare_draw_overlays();
+    void prepare_draw_overlays(const Layout& layout);
     // Lo mismo antes de los descriptores de un dispatch: una unión en su bucle tiraría el overlay al que apunta el
     // descriptor ya grabado de otro SSBO del mismo dispatch (lo que escribiera ahí se perdería).
     uint32_t prepare_dispatch_overlays();
@@ -7353,6 +7355,10 @@ Layout& Executor::layout_for(const nvnshader::Translated* const* shaders, const 
                 const Resource& r = shaders[s]->resources[i];
                 if (r.kind == Resource::UniformBuffer || r.kind == Resource::StorageBuffer)
                     l.graphics_buffers.emplace_back(s, i);
+                if (!r.set && (r.kind == Resource::Texture || r.kind == Resource::Image))
+                    l.graphics_images.emplace_back(s, i);
+                if (r.kind == Resource::StorageBuffer || r.kind == Resource::Image || r.kind == Resource::ImageBuffer)
+                    l.graphics_storage.emplace_back(s, i);
             }
         }
         l.graphics_writes.reserve(bindings.size());
@@ -8512,6 +8518,7 @@ void Executor::draw(const cmd::Draw& in) {
     }
     auto prof_t = prof_now();  // perfil por secciones (solo en los frames medidos)
     const uint32_t vertex_inputs = vs->shader.input_generics & 0xffff;
+    Layout& l = layout(st_.stages);
     // 1. Texturas: crear y subir lo que falte (las subidas van fuera del render pass).
     static std::vector<BoundImage> textures;
     textures.clear();
@@ -8519,24 +8526,23 @@ void Executor::draw(const cmd::Draw& in) {
     // Para la barrera aplazada (nvn_barrier): ¿escribe storage este draw? ¿muestrea un adjunto del pase abierto?
     // writes_target (merged_passes): escribe como imagen un adjunto del pase (uno de los añadidos: el juego no lo tiene de
     // render target aquí); el pase se corta antes, si no lo que guardara al final pisaría lo escrito.
-    bool writes_storage = false, samples_target = false, writes_target = false;
-    for (int s = 0; s < kStages; s++) {
-        if (!st_.stages[s]) continue;
-        for (const Resource& r : st_.stages[s]->shader.resources) {
-            writes_storage |= shader_writes_storage(r);
-            if (r.kind != Resource::Texture && r.kind != Resource::Image) continue;
-            if (r.set) continue;  // arrays bindless: bindless_set
-            BoundImage b{&r, static_cast<Stage>(s)};
-            if (!prepare_shader_image(*st_.stages[s], b)) { skip_draw(8); return; }
-            // Muestrear un adjunto del pase abierto: con una barrera aplazada o con el pase que sigue tras volver a
-            // enlazar los mismos targets (rt_igual), el pase se corta, como cortaba antes el SetRenderTargets.
-            // merged_passes: el pase sigue tras cambiar de targets, como con rt_igual.
-            if (b.tex && in_render_pass_ && (pending_barrier_ || opt_.rt_igual || merge_passes_))
-                samples_target = samples_target || pass_overlaps(b, opt_.solo_escritos);
-            if (merge_passes_ && b.tex && in_render_pass_ && r.kind == Resource::Image && r.is_written && pass_overlaps(b, false))
-                writes_target = true;
-            textures.push_back(b);
-        }
+    const bool writes_storage = std::any_of(l.graphics_storage.begin(), l.graphics_storage.end(), [&](const auto& pos) {
+        return shader_writes_storage(st_.stages[pos.first]->shader.resources[pos.second]);
+    });
+    bool samples_target = false, writes_target = false;
+    for (const auto& [s, index] : l.graphics_images) {
+        const ProgramStage& ps = *st_.stages[s];
+        const Resource& r = ps.shader.resources[index];
+        BoundImage b{&r, static_cast<Stage>(s)};
+        if (!prepare_shader_image(ps, b)) { skip_draw(8); return; }
+        // Muestrear un adjunto del pase abierto: con una barrera aplazada o con el pase que sigue tras volver a
+        // enlazar los mismos targets (rt_igual), el pase se corta, como cortaba antes el SetRenderTargets.
+        // merged_passes: el pase sigue tras cambiar de targets, como con rt_igual.
+        if (b.tex && in_render_pass_ && (pending_barrier_ || opt_.rt_igual || merge_passes_))
+            samples_target = samples_target || pass_overlaps(b, opt_.solo_escritos);
+        if (merge_passes_ && b.tex && in_render_pass_ && r.kind == Resource::Image && r.is_written && pass_overlaps(b, false))
+            writes_target = true;
+        textures.push_back(b);
     }
     prof_mark(0, prof_t);
     auto prof_s = prof_t;  // los tramos de "pipeline" (prof_split)
@@ -8560,7 +8566,7 @@ void Executor::draw(const cmd::Draw& in) {
         }
     // Overlays de lo que escribe el draw (y de los SSBO que lee y caen solo en parte en lo de la GPU), unidos antes del
     // pase: dentro, make_overlay no puede copiar nada en la GPU.
-    prepare_draw_overlays();
+    prepare_draw_overlays(l);
     // Espejos de los SSBO grandes que solo se leen: se revisan (y suben) antes de empezar el pase. Con un multi-draw,
     // también la ventana de sus índices.
     if (in.draw_count && (context.draw_indexed_indirect_count || !NVN_FLAG("no_count_fallback"))) {
@@ -8568,18 +8574,16 @@ void Executor::draw(const cmd::Draw& in) {
         uint64_t base = 0, size = 0;
         if (in.index_type >= 1 && in.index_address && index_window(in.index_address, &base, &size)) mirror(base, size, &off);
     }
-    for (int s = 0; s < kStages; s++) {
-        if (!st_.stages[s]) continue;
+    for (const auto& [s, index] : l.graphics_storage) {
+        const Resource& r = st_.stages[s]->shader.resources[index];
         const uint32_t base = kGraphicsStorageBase + kGraphicsStorageStride * s;
-        for (const Resource& r : st_.stages[s]->shader.resources) {
-            if (r.kind != Resource::StorageBuffer || r.is_written || r.cbuf_index != 0 || r.cbuf_offset < base ||
-                r.cbuf_offset >= base + 16 * kMaxStorage)
-                continue;
-            const BufferRange& range = st_.bindings[s].storage[(r.cbuf_offset - base) / 16];
-            VkDeviceSize off = 0;
-            if (range.size >= kMirrorMin && !find_overlay(range.address, std::min<uint64_t>(range.size, kStagingChunk), &off))
-                mirror(range.address, range.size, &off);
-        }
+        if (r.kind != Resource::StorageBuffer || r.is_written || r.cbuf_index != 0 || r.cbuf_offset < base ||
+            r.cbuf_offset >= base + 16 * kMaxStorage)
+            continue;
+        const BufferRange& range = st_.bindings[s].storage[(r.cbuf_offset - base) / 16];
+        VkDeviceSize off = 0;
+        if (range.size >= kMirrorMin && !find_overlay(range.address, std::min<uint64_t>(range.size, kStagingChunk), &off))
+            mirror(range.address, range.size, &off);
     }
     prof_split(0, prof_s);
     prof_mark(1, prof_t);
@@ -8767,11 +8771,10 @@ void Executor::draw(const cmd::Draw& in) {
     }
     bool wants_bindless = false;
     for (int s = 0; s < kStages; s++) wants_bindless |= st_.stages[s] && st_.stages[s]->shader.has_bindless_set;
-    Layout* early_layout = wants_bindless && fast_bindless_ ? &layout(st_.stages) : nullptr;  // su set 1 ya está en él
-    if (early_layout && prof_timing_) fine_.bindless_fast++;
+    if (wants_bindless && fast_bindless_ && prof_timing_) fine_.bindless_fast++;
     const VkDescriptorSet bindless = wants_bindless ? [&] {
         LoadTimer timer(*this, kLdBindless);
-        return bindless_set(st_.stages, early_layout ? early_layout->bindless : VK_NULL_HANDLE, &attachments);
+        return bindless_set(st_.stages, fast_bindless_ ? l.bindless : VK_NULL_HANDLE, &attachments);
     }() : VK_NULL_HANDLE;
     if (wants_bindless && !bindless) {
         skip_draw(5);  // (bindless)
@@ -8811,7 +8814,6 @@ void Executor::draw(const cmd::Draw& in) {
         if (st_.viewport.width >= 320) scene_vp_min_w_ = std::min(scene_vp_min_w_, static_cast<int>(st_.viewport.width));
     }
     prof_split(2, prof_s);
-    Layout& l = early_layout ? *early_layout : layout(st_.stages);
     // DEPURACIÓN: NIER_SIN_BLEND="a,b": esos draws del frame trazado se dibujan sin mezcla (se ve su color tal cual).
     // NIER_SIN_DEPTH: esos, sin depth test.
     const auto saved_blend = st_.color.blend_enable;
@@ -10440,35 +10442,33 @@ const Executor::Overlay* Executor::make_overlay(uint64_t address, uint64_t size,
 }
 
 // Ver la declaración. Mismos rangos y tamaños que los descriptores del draw (draw(), "3. Descriptores").
-void Executor::prepare_draw_overlays() {
+void Executor::prepare_draw_overlays(const Layout& layout) {
     if (!keep_gpu_overlays_ || overlays_.empty()) return;
     VkDeviceSize off = 0;
-    for (int s = 0; s < kStages; s++) {
-        if (!st_.stages[s]) continue;
+    for (const auto& [s, index] : layout.graphics_storage) {
+        const Resource& r = st_.stages[s]->shader.resources[index];
         const uint32_t base = kGraphicsStorageBase + kGraphicsStorageStride * s;
-        for (const Resource& r : st_.stages[s]->shader.resources) {
-            if (r.kind != Resource::StorageBuffer || r.cbuf_index != 0 || r.cbuf_offset < base ||
-                r.cbuf_offset >= base + 16 * kMaxStorage)
-                continue;
-            const BufferRange& range = st_.bindings[s].storage[(r.cbuf_offset - base) / 16];
-            if (!range.address || !range.size) continue;
-            const uint64_t size = std::min<uint64_t>(range.size, kStagingChunk);
-            if (r.is_written) {
-                if (vigilar_nan_) {  // DEPURACIÓN: como en el bucle de los descriptores
-                    const ProgramStage* vsp = st_.stages[static_cast<int>(Stage::Vertex)];
-                    const ProgramStage* fsp = st_.stages[static_cast<int>(Stage::Fragment)];
-                    char b[128];
-                    snprintf(b, sizeof b, "draw (vs %016llx ps %016llx, etapa %s), frame %llu",
-                             static_cast<unsigned long long>(vsp ? vsp->print : 0),
-                             static_cast<unsigned long long>(fsp ? fsp->print : 0), nvnshader::stage_name(static_cast<Stage>(s)),
-                             static_cast<unsigned long long>(frame_));
-                    writer_ = b;
-                }
-                // Marcado ya: otro SSBO escrito del mismo draw que lo contenga lo conserva al unirse.
-                if (make_overlay(range.address, size, &off)) note_overlay_written(range.address, kWrittenByGraphics);
-            } else if (!find_overlay(range.address, size, &off)) {
-                merge_overlays(range.address, size, &off, true);
+        if (r.kind != Resource::StorageBuffer || r.cbuf_index != 0 || r.cbuf_offset < base ||
+            r.cbuf_offset >= base + 16 * kMaxStorage)
+            continue;
+        const BufferRange& range = st_.bindings[s].storage[(r.cbuf_offset - base) / 16];
+        if (!range.address || !range.size) continue;
+        const uint64_t size = std::min<uint64_t>(range.size, kStagingChunk);
+        if (r.is_written) {
+            if (vigilar_nan_) {  // DEPURACIÓN: como en el bucle de los descriptores
+                const ProgramStage* vsp = st_.stages[static_cast<int>(Stage::Vertex)];
+                const ProgramStage* fsp = st_.stages[static_cast<int>(Stage::Fragment)];
+                char b[128];
+                snprintf(b, sizeof b, "draw (vs %016llx ps %016llx, etapa %s), frame %llu",
+                         static_cast<unsigned long long>(vsp ? vsp->print : 0),
+                         static_cast<unsigned long long>(fsp ? fsp->print : 0), nvnshader::stage_name(static_cast<Stage>(s)),
+                         static_cast<unsigned long long>(frame_));
+                writer_ = b;
             }
+            // Marcado ya: otro SSBO escrito del mismo draw que lo contenga lo conserva al unirse.
+            if (make_overlay(range.address, size, &off)) note_overlay_written(range.address, kWrittenByGraphics);
+        } else if (!find_overlay(range.address, size, &off)) {
+            merge_overlays(range.address, size, &off, true);
         }
     }
 }
