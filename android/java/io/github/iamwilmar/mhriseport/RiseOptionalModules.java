@@ -92,7 +92,7 @@ final class RiseOptionalModules {
             "RiseBindlessArraysModule", "RiseMesaCacheModule", "RiseBakedDriverModule", "RiseWheelGlowModule",
             "RiseControlsExportModule", "RiseHudProbeModule", "RisePalamuteRide", "RiseBowStickX", "RiseComboBranchesOnly",
             "RiseWirebugMode", "RiseWheelCameraSwipe", "RiseHudAdjustmentModule",
-            "RisePowerHudModule", "RiseWheelCombosModule", "RiseQuestTouchA"};
+            "RisePowerHudModule", "RiseWheelCombosModule", "RiseQuestTouchA", "RiseThermalHudModule"};
     static final Module ACTION_BARS = loadActionBars();
     static final RiseOptionalModules EMPTY = new RiseOptionalModules();
     private final ArrayList<Module> modules = new ArrayList<>();

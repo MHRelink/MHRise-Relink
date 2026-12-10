@@ -157,7 +157,14 @@ bool build_swapchain(nvn::Window& w) {
     info.imageColorSpace = format.colorSpace;
     info.imageExtent = w.extent;
     info.imageArrayLayers = 1;
-    info.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    info.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    w.direct_fsr = false;
+#if defined(NVN_HAS_FSR_PRESENT_MODULE)
+    if (caps.supportedUsageFlags & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) {
+        info.imageUsage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        w.direct_fsr = true;
+    }
+#endif
     const bool capture_layers = NVN_FLAG("capture_layers");
     w.capture_layers = capture_layers && (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     if (w.capture_layers) info.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
@@ -207,6 +214,7 @@ void destroy_swapchain(nvn::Window& w) {
     if (w.surface) vkDestroySurfaceKHR(c->instance, w.surface, nullptr);
     w.swapchain = VK_NULL_HANDLE;
     w.surface = VK_NULL_HANDLE;
+    w.direct_fsr = false;
 }
 
 bool create_swapchain(nvn::Window& w) {
@@ -618,6 +626,7 @@ void follow_native_window(nvn::Window& w) {
                 return;
             }
         }
+        nvn::fsr::forget_swapchain();
         destroy_swapchain(w);
         nvn::lsfg::swapchain_changed();
         g_lsfg_pacer = {};
@@ -717,7 +726,8 @@ void show(nvn::Window& w, nvn::ResourceRef<nvn::Texture> source) {
     // Lo que el juego dibujó en la textura de la ventana, escalado a la pantalla; si aún no hay
     // imagen (no se ha dibujado nada), su último color de borrado.
     const auto crop = t ? picture_crop({uint32_t(t->desc.width), uint32_t(t->desc.height)}, w.crop) : VkRect2D{};
-    const auto path = t ? blit_to_swapchain(*t, crop, target.image, w.format, w.extent, slot.cmd) : PicturePath::Clear;
+    const auto path = t ? blit_to_swapchain(*t, crop, target.image, w.format, w.extent, w.direct_fsr, slot.cmd)
+                        : PicturePath::Clear;
     if (path == PicturePath::Clear) {
         VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         vkCmdClearColorImage(slot.cmd, target.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &color, 1, &range);
@@ -728,7 +738,7 @@ void show(nvn::Window& w, nvn::ResourceRef<nvn::Texture> source) {
     if ((r = vkEndCommandBuffer(slot.cmd)) != VK_SUCCESS ||
         (r = vkResetFences(c->device, 1, &slot.done)) != VK_SUCCESS) return abandon(r);
 
-    VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     si.waitSemaphoreCount = 1;
     si.pWaitSemaphores = &slot.acquired;
@@ -936,6 +946,7 @@ void nvnWindowFinalize(void* window) {
         std::lock_guard queue_lock(nvn::vk_queue_mutex());
         vkQueueWaitIdle(nvn::vk()->queue);
     }
+    nvn::fsr::forget_swapchain();
     destroy_swapchain(*w);
 }
 int nvnWindowGetPresentInterval(const void* window) {

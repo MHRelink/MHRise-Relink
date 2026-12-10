@@ -5,6 +5,7 @@
 
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -13,6 +14,7 @@
 #include <cstring>
 
 #include "nnsdk/nvn/nvn.h"
+#include "nnsdk/nvn/spirv_cache_policy.h"
 
 namespace nvn::spirv_cache {
 
@@ -22,7 +24,6 @@ constexpr char kMagic[8] = {'N', 'V', 'S', 'P', 'I', 'R', 'V', '1'};
 constexpr uint32_t kFormat = 1;
 constexpr uint32_t kRecordMagic = 0x52565053;  // "SPVR"
 constexpr size_t kHeaderSize = 32, kRecordHeader = 32;
-constexpr uint64_t kMaxFile = 1ull << 30;  // a limit on the SD card use: past it nothing more is written
 constexpr uint32_t kResourceWords = 18;      // campos de un Resource (con uno de reserva)
 
 uint64_t fnv(const uint8_t* p, size_t n) {
@@ -254,7 +255,33 @@ void Cache::load() {
 
 void Cache::write_loop() {
     std::vector<uint8_t> record;
-    bool full_logged = false;
+    bool full_logged = false, checked_space = false, short_of_room = false;
+    uint64_t bytes_since_check = 0, free_bytes_at_check = UINT64_MAX;
+    bool space_known = false;
+    auto has_room = [&](uint64_t record_bytes) {
+        if (!checked_space || short_of_room || policy::needs_free_space_check(bytes_since_check, record_bytes)) {
+            struct statvfs fs {};
+            const bool was_short = short_of_room;
+            space_known = statvfs(path_.c_str(), &fs) == 0;
+            if (space_known) {
+                const uint64_t blocks = static_cast<uint64_t>(fs.f_bavail);
+                const uint64_t block_size = static_cast<uint64_t>(fs.f_frsize);
+                free_bytes_at_check = block_size && blocks > UINT64_MAX / block_size
+                                          ? UINT64_MAX
+                                          : blocks * block_size;
+            } else {
+                free_bytes_at_check = UINT64_MAX;  // shortcut: unknown mount stats permit writes; ENOSPC switches this optional cache to memory-only.
+            }
+            checked_space = true;
+            bytes_since_check = 0;
+            if (was_short) full_logged = false;
+        }
+        const uint64_t pending = record_bytes > UINT64_MAX - bytes_since_check
+                                    ? UINT64_MAX
+                                    : bytes_since_check + record_bytes;
+        short_of_room = space_known && !policy::has_minimum_free_space(free_bytes_at_check, pending);
+        return !short_of_room;
+    };
     std::unique_lock lock(mutex_);
     for (;; cv_.notify_all()) {  // wait_idle mira la cola
         cv_.wait(lock, [this] { return stop_ || !queue_.empty(); });
@@ -264,9 +291,12 @@ void Cache::write_loop() {
         const auto it = pending_.find(key);
         if (fd_ < 0 || it == pending_.end() || index_.count(key)) continue;
         const uint64_t size = kRecordHeader + it->second.size();
-        if (file_bytes_ + size > kMaxFile) {
-            if (!full_logged) NVN_LOG("caché de SPIR-V: %s llegó a %llu MB, no se añade más\n", path_.c_str(),
-                                      static_cast<unsigned long long>(kMaxFile >> 20));
+        const bool size_ok = policy::within_file_limit(file_bytes_, size);
+        if (!size_ok || !has_room(size)) {
+            if (!full_logged)
+                NVN_LOG("caché de SPIR-V: %s, escritura pausada: %s\n", path_.c_str(),
+                        size_ok ? "menos de 2 GB libres; se conserva en memoria"
+                                : "límite de seguridad de 16 GB alcanzado");
             full_logged = true;
             continue;
         }
@@ -290,6 +320,7 @@ void Cache::write_loop() {
         lock.lock();
         writing_ = false;
         if (ok) {
+            bytes_since_check = size > UINT64_MAX - bytes_since_check ? UINT64_MAX : bytes_since_check + size;
             file_bytes_ = offset + size;
             stats_.file_bytes = file_bytes_;
             stats_.written++;

@@ -1176,7 +1176,8 @@ public:
     void retire_texture_locked(Texture& t);
     void reap_idle_textures();
     void retire_sampler(VkSampler s);
-    PicturePath blit(Texture& t, const VkRect2D& crop, VkImage dst, VkFormat format, VkExtent2D extent, VkCommandBuffer cmd);
+    PicturePath blit(Texture& t, const VkRect2D& crop, VkImage dst, VkFormat format, VkExtent2D extent, bool direct_fsr,
+                     VkCommandBuffer cmd);
     void dump_frame(Texture* presented);
     void finish_loading_capture(ResourceRef<Texture> presented, const VkRect2D& crop);
     void profile_frame();
@@ -11378,7 +11379,7 @@ void Executor::dispatch(const cmd::Dispatch& v) {
 }
 
 PicturePath Executor::blit(Texture& t, const VkRect2D& crop, VkImage dst, VkFormat format, VkExtent2D extent,
-                    VkCommandBuffer cmd) {
+                           bool direct_fsr, VkCommandBuffer cmd) {
     std::lock_guard lock(g_mutex);
     if ((!ready_ && !init()) || !t.image || !crop.extent.width || !crop.extent.height) return PicturePath::Clear;
     // FSR 1: más nítido que el blit lineal (no_fsr: el blit). Escala una zona que empieza en 0,0.
@@ -11412,7 +11413,7 @@ PicturePath Executor::blit(Texture& t, const VkRect2D& crop, VkImage dst, VkForm
     VkImageView source_view = view(t, {}, ViewUse::Sampled);
     filters::apply(cmd, source_view, t.vk_format, size, source, source_view);
     const VkImageView fsr_view = fsr_ok && crop.offset.x == 0 && crop.offset.y == 0 ? source_view : VK_NULL_HANDLE;
-    return compose_picture(cmd, source, fsr_view, size, crop, dst, format, extent);
+    return compose_picture(cmd, source, fsr_view, size, crop, dst, format, extent, direct_fsr);
 }
 
 // DEPURACIÓN: copia una textura de color a RGBA8 en la CPU y la guarda como PPM en <datos>/volcados.
@@ -13381,8 +13382,8 @@ void wait_idle() {
 }
 
 PicturePath blit_to_swapchain(Texture& texture, const VkRect2D& crop, VkImage image, VkFormat format, VkExtent2D extent,
-                       VkCommandBuffer cmd) {
-    return g_executor.blit(texture, crop, image, format, extent, cmd);
+                              bool direct_fsr, VkCommandBuffer cmd) {
+    return g_executor.blit(texture, crop, image, format, extent, direct_fsr, cmd);
 }
 
 std::mutex& vk_queue_mutex() { return g_queue_mutex; }

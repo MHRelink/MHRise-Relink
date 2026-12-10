@@ -32,6 +32,9 @@
 #if __has_include("power_hud/power_hud.h")
 #include "power_hud/power_hud.h"
 #endif
+#if __has_include("thermal_hud/thermal_hud.h")
+#include "thermal_hud/thermal_hud.h"
+#endif
 
 namespace nvn::hud {
 struct Buffer {
@@ -158,8 +161,11 @@ public:
         if (failed_) return;
         const bool bgra = format == VK_FORMAT_B8G8R8A8_UNORM || format == VK_FORMAT_B8G8R8A8_SRGB;
         if (!bgra && format != VK_FORMAT_R8G8B8A8_UNORM && format != VK_FORMAT_R8G8B8A8_SRGB) return;
-        bool stats = !NVN_FLAG("no_hud_frametime") || !NVN_FLAG("no_hud_cpu") || !NVN_FLAG("no_hud_gpu") || !NVN_FLAG("no_hud_ram") ||
-                     !NVN_FLAG("no_hud_heat") || !NVN_FLAG("no_hud_shaders");
+        bool stats = !NVN_FLAG("no_hud_frametime") || !NVN_FLAG("no_hud_cpu") || !NVN_FLAG("no_hud_gpu") ||
+                     !NVN_FLAG("no_hud_ram") || !NVN_FLAG("no_hud_shaders");
+#if __has_include("thermal_hud/thermal_hud.h")
+        stats = stats || thermal_hud::enabled();
+#endif
 #if __has_include("power_hud/power_hud.h")
         stats = stats || !NVN_FLAG("no_hud_power");
 #endif
@@ -598,13 +604,15 @@ private:
             snprintf(lines[n].text, sizeof lines[n].text, "RAM %.1f GB  %.1f/%.1f", ram_app_, ram_used_, ram_total_);
             lines[n++].color = ram_total_ > 0 && ram_used_ > ram_total_ * 0.9f ? kWarn : kText;
         }
-        if (!NVN_FLAG("no_hud_heat")) {  // (Android's thermal headroom: 100 % is where it starts to throttle hard)
-            const float h = nvn::thermal_headroom();
-            if (h >= 0.0f) snprintf(lines[n].text, sizeof lines[n].text, "HEAT %d%%",
-                                    static_cast<int>(std::clamp(h, 0.0f, 1.0f) * 100.0f + 0.5f));
-            else snprintf(lines[n].text, sizeof lines[n].text, "HEAT N/A");
-            lines[n++].color = h >= 0.95f ? kBad : h >= 0.8f ? kWarn : h < 0.0f ? kDim : kText;
+#if __has_include("thermal_hud/thermal_hud.h")
+        if (thermal_hud::enabled()) {
+            const auto heat = thermal_hud::current();
+            snprintf(lines[n].text, sizeof lines[n].text, "%s", heat.text);
+            lines[n].color = heat.tone == thermal_hud::Tone::critical ? kBad :
+                    heat.tone == thermal_hud::Tone::warning ? kWarn : heat.tone == thermal_hud::Tone::dim ? kDim : kText;
+            ++n;
         }
+#endif
         if (!NVN_FLAG("no_hud_shaders")) {
             const int building = g_building.load(std::memory_order_relaxed);
             snprintf(lines[n].text, sizeof lines[n].text, "SHADERS %d", std::max(building, 0));

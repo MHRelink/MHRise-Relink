@@ -37,5 +37,5 @@ VkRect2D picture_rect(VkExtent2D screen);
 VkRect2D picture_crop(VkExtent2D source, VkRect2D requested);
 enum class PicturePath { Clear, Blit, Fsr };
 PicturePath compose_picture(VkCommandBuffer cmd, VkImage source, VkImageView fsr_view, VkExtent2D size, VkRect2D crop,
-                     VkImage target, VkFormat format, VkExtent2D extent);
+                     VkImage target, VkFormat format, VkExtent2D extent, bool direct_fsr);
 } // namespace nvn

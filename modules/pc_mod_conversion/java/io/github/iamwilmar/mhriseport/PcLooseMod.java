@@ -59,7 +59,7 @@ final class PcLooseMod {
         for (String rel : selected.keySet())
             if (rel.endsWith(".dds") && !selected.containsKey(rel.substring(0, rel.length() - 4) + ".tex.28"))
                 throw new IOException("DDS source has no companion game TEX: " + rel);
-        return selected;
+        return PcPrefabs.apply(selected);
     }
 
     static int convert(Map<String, File> input, File romfs, File data, File work, File output) throws IOException {
@@ -163,6 +163,14 @@ final class PcLooseMod {
                     file = File.createTempFile("rsz-", ".bin", work);
                     Files.write(file.toPath(), bytes);
                     updated++;
+                }
+            }
+            if (PcPrefabs.isMaterial(rel)) {
+                byte[] bytes = Files.readAllBytes(file.toPath());
+                byte[] fixed = PcPrefabs.fixMaterial(bytes);
+                if (fixed != bytes) {
+                    file = File.createTempFile("mdf2-", ".bin", work);
+                    Files.write(file.toPath(), fixed);
                 }
             }
             if (!rel.endsWith(".tex.28")) {

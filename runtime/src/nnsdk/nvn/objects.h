@@ -339,6 +339,7 @@ struct Window {
     VkRect2D crop{};
     bool rebuild = false;
     bool framegen_swapchain = false;  // frame-generation reserve requested when this swapchain was built
+    bool direct_fsr = false; // this swapchain supports direct FSR presentation
     bool capture_layers = false; // this swapchain was created with transfer source usage
 };
 

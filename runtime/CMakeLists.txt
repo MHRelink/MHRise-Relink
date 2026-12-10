@@ -109,6 +109,11 @@ add_library(nnsdk SHARED
   src/nnsdk/util.cpp
   src/nnsdk/web.cpp
 )
+if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/src/nnsdk/nvn/fsr_present.cpp" AND
+   EXISTS "${CMAKE_CURRENT_LIST_DIR}/src/nnsdk/nvn/fsr_present.h")
+  target_sources(nnsdk PRIVATE src/nnsdk/nvn/fsr_present.cpp)
+  target_compile_definitions(nnsdk PRIVATE NVN_HAS_FSR_PRESENT_MODULE=1)
+endif()
 target_include_directories(nnsdk PRIVATE src)
 file(GLOB OPTIONAL_MODULE_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/../modules/*/*.cpp")
 target_sources(nnsdk PRIVATE ${OPTIONAL_MODULE_SOURCES})

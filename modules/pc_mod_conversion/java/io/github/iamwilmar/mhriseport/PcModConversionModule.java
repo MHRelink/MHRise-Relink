@@ -36,6 +36,10 @@ final class PcModConversionModule {
         Files.write(new File(staged, ModPakSlots.MARKER).toPath(),
                 Long.toString(ModPakSlots.nextOrder(data)).getBytes(StandardCharsets.UTF_8));
         String description = count + " PC resources converted";
+        if (PcPrefabs.dropped > 0)
+            description += " (" + PcPrefabs.dropped + " PC prefabs skipped; their model files were redirected where possible)";
+        if (PcPrefabs.moved > 0)
+            description += " (" + PcPrefabs.moved + " prefab model/material paths redirected)";
         if (PcLooseMod.updated > 0)
             description += " (" + PcLooseMod.updated + " brought up to the Switch game's class versions)";
         if (RiseTexture.bigger > 0)

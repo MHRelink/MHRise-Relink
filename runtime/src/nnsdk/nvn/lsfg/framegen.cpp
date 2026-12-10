@@ -561,7 +561,7 @@ bool FrameGen::record_blit(hud::Uploads& uploads, VkCommandBuffer blit, const Wi
         return disable(std::string("vkBeginCommandBuffer: ") + vk_result_name(r)), false;
     present_image_barrier(blit, image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     const Image& out = chain_->output();
-    compose_picture(blit, out.image, out.view, out.extent, {{0,0}, out.extent}, image, w.format, w.extent);
+    compose_picture(blit, out.image, out.view, out.extent, {{0,0}, out.extent}, image, w.format, w.extent, w.direct_fsr);
     hud::record(uploads, blit, image, w.extent, w.format);
     present_image_barrier(blit, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     if (VkResult r = vkEndCommandBuffer(blit); r != VK_SUCCESS)
@@ -741,7 +741,7 @@ void FrameGen::present(Window& w, ResourceRef<Texture> source) {
         return;
     }
 
-    VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     VkSubmitInfo si[2] = {{VK_STRUCTURE_TYPE_SUBMIT_INFO}, {VK_STRUCTURE_TYPE_SUBMIT_INFO}};
     si[0].commandBufferCount = 1;
     si[0].pCommandBuffers = &s.cmd;
@@ -847,7 +847,7 @@ void FrameGen::present_extras(Window& w, Slot& s, uint64_t n, int m, int64_t fir
             w.rebuild = true;
             return;
         }
-        VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+        VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
         VkSubmitInfo si[2] = {{VK_STRUCTURE_TYPE_SUBMIT_INFO}, {VK_STRUCTURE_TYPE_SUBMIT_INFO}};
         si[0].commandBufferCount = 1;
         si[0].pCommandBuffers = &e.cmd;

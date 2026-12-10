@@ -2,6 +2,11 @@
 
 #include "nnsdk/nvn/fsr.h"
 
+#if defined(NVN_HAS_FSR_PRESENT_MODULE)
+#include "nnsdk/nvn/fsr_present.h"
+#define NVN_HAS_FSR_PRESENT 1
+#endif
+
 #include <cmath>
 #include <cstring>
 
@@ -40,9 +45,15 @@ public:
         extent_ = {};
     }
     bool record(VkCommandBuffer cmd, VkImageView src, VkExtent2D in, VkExtent2D viewport, VkImage dst, VkFormat format,
-                VkExtent2D out, VkOffset2D at) {
-        if (failed_ || !src || format != VK_FORMAT_R8G8B8A8_UNORM || NVN_FLAG("no_fsr")) return false;
-        if (!setup() || !images(out)) return false;
+                VkExtent2D out, VkOffset2D at, VkExtent2D screen, bool direct_present) {
+        if (failed_ || !src || NVN_FLAG("no_fsr") || !setup()) return false;
+        bool direct = false;
+#if defined(NVN_HAS_FSR_PRESENT)
+        if (direct_present && (format == VK_FORMAT_R8G8B8A8_UNORM || format == VK_FORMAT_B8G8R8A8_UNORM))
+            direct = fsr_present::prepare(dst, format, screen);
+#endif
+        if (!direct && format != VK_FORMAT_R8G8B8A8_UNORM) return false;
+        if (!images(out, !direct)) return false;
 
         // Lo de antes en la cola (el frame del juego, el FSR del frame anterior que leía estas imágenes) antes que esto.
         VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
@@ -64,6 +75,14 @@ public:
         VkMemoryBarrier rw{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
         rw.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
         rw.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        if (direct) {
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 1, &rw,
+                                 0, nullptr, 0, nullptr);
+#if defined(NVN_HAS_FSR_PRESENT)
+            if (fsr_present::record(cmd, dst, screen, mid_.view, out, at, std::exp2(-0.25f))) return true;
+#endif
+            return false;
+        }
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &rw, 0,
                              nullptr, 0, nullptr);
 
@@ -73,6 +92,16 @@ public:
         rw.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &rw, 0, nullptr,
                              0, nullptr);
+
+        if (out.width != screen.width || out.height != screen.height) {
+            const VkClearColorValue black{};
+            const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            vkCmdClearColorImage(cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &range);
+            VkMemoryBarrier ww{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+            ww.srcAccessMask = ww.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &ww, 0, nullptr,
+                                 0, nullptr);
+        }
 
         VkImageCopy region{};
         region.srcSubresource = region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
@@ -87,6 +116,7 @@ private:
         VkImage image = VK_NULL_HANDLE;
         VkDeviceMemory memory = VK_NULL_HANDLE;
         VkImageView view = VK_NULL_HANDLE;
+        bool pending_layout = false;
     };
     static void release(Image& img) {
         const auto device = vk()->device;
@@ -187,38 +217,38 @@ private:
         vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
         vi.format = VK_FORMAT_R8G8B8A8_UNORM;
         vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        return vkCreateImageView(c->device, &vi, nullptr, &img.view) == VK_SUCCESS;
+        if (vkCreateImageView(c->device, &vi, nullptr, &img.view) != VK_SUCCESS) return false;
+        img.pending_layout = true;
+        return true;
     }
 
-    bool images(VkExtent2D out) {
-        if (mid_.image && extent_.width == out.width && extent_.height == out.height) return true;
-        if (mid_.image) return false;
-        if (!image(mid_, out, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT) ||
-            !image(out_, out, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) {
+    bool images(VkExtent2D out, bool need_out) {
+        if (mid_.image && extent_.width == out.width && extent_.height == out.height && (!need_out || out_.image)) return true;
+        if (mid_.image && (extent_.width != out.width || extent_.height != out.height)) return false;
+        if ((!mid_.image && !image(mid_, out, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)) ||
+            (need_out && !out_.image && !image(out_, out, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT))) {
             release(mid_);
             release(out_);
             return fail("no se crearon sus imágenes");
         }
         extent_ = out;
-        pending_layout_ = true;
         return true;
     }
 
     void dispatch(VkCommandBuffer cmd, const Pass& pass, VkImageView src, VkImageView dst, const void* constants,
                   uint32_t size, VkExtent2D out) {
-        if (pending_layout_) {  // la primera vez: de UNDEFINED a GENERAL
-            pending_layout_ = false;
-            VkImageMemoryBarrier b[2] = {{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER}, {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER}};
-            for (int k = 0; k < 2; k++) {
-                b[k].dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-                b[k].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-                b[k].newLayout = VK_IMAGE_LAYOUT_GENERAL;
-                b[k].srcQueueFamilyIndex = b[k].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                b[k].image = k ? out_.image : mid_.image;
-                b[k].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-            }
-            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0,
-                                 nullptr, 2, b);
+        Image* target = dst == mid_.view ? &mid_ : &out_;
+        if (target->pending_layout) {  // Primera escritura: de UNDEFINED a GENERAL.
+            target->pending_layout = false;
+            VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+            barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+            barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            barrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+            barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.image = target->image;
+            barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr,
+                                 0, nullptr, 1, &barrier);
         }
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pass.pipeline);
         VkDescriptorImageInfo in{sampler_, src, VK_IMAGE_LAYOUT_GENERAL}, store{VK_NULL_HANDLE, dst, VK_IMAGE_LAYOUT_GENERAL};
@@ -236,7 +266,7 @@ private:
         vkCmdDispatch(cmd, (out.width + 15) / 16, (out.height + 15) / 16, 1);  // 64 hilos, 16x16 píxeles cada grupo
     }
 
-    bool failed_ = false, pending_layout_ = false;
+    bool failed_ = false;
     PFN_vkCmdPushDescriptorSetKHR push_ = nullptr;
     VkSampler sampler_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
@@ -253,8 +283,14 @@ Fsr g_fsr;
 void release_if_resized(VkExtent2D output) { g_fsr.release_if_resized(output); }
 
 bool record(VkCommandBuffer cmd, VkImageView src, VkExtent2D src_extent, VkExtent2D viewport, VkImage dst,
-            VkFormat dst_format, VkExtent2D dst_extent, VkOffset2D dst_offset) {
-    return g_fsr.record(cmd, src, src_extent, viewport, dst, dst_format, dst_extent, dst_offset);
+            VkFormat dst_format, VkExtent2D dst_extent, VkOffset2D dst_offset, VkExtent2D screen, bool direct_present) {
+    return g_fsr.record(cmd, src, src_extent, viewport, dst, dst_format, dst_extent, dst_offset, screen, direct_present);
+}
+
+void forget_swapchain() {
+#if defined(NVN_HAS_FSR_PRESENT)
+    fsr_present::forget_swapchain();
+#endif
 }
 
 }  // namespace nvn::fsr

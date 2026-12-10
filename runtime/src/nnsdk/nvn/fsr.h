@@ -15,6 +15,9 @@ void release_if_resized(VkExtent2D output);
 // viewport: la zona de src (desde 0,0) que se escala; src_extent, el tamaño de la textura entera.
 // dst_extent and dst_offset: the rectangle of dst the picture goes to (the aspect ratio setting, window.cpp).
 bool record(VkCommandBuffer cmd, VkImageView src, VkExtent2D src_extent, VkExtent2D viewport, VkImage dst,
-            VkFormat dst_format, VkExtent2D dst_extent, VkOffset2D dst_offset = {});
+            VkFormat dst_format, VkExtent2D dst_extent, VkOffset2D dst_offset, VkExtent2D screen, bool direct_present);
+
+// Called after the queue is idle and before its swapchain images are destroyed.
+void forget_swapchain();
 
 }  // namespace nvn::fsr
