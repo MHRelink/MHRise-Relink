@@ -224,11 +224,11 @@ with adb); changing that setting in the menu moves it into the ini.
 
 ## Multiplayer (Local Play over the internet)
 
-The game's **Local Play** works over the internet through hub servers (`meoli.viewdns.net` by default, port 39510; the
-MHGU hub servers aren't used, at their owners' request). Create a hub
-in Local Play and it's listed there; search for hubs and the ones listed show up. Nobody needs to forward a port: the
-server connects the players and passes their traffic. Only MH Rise hubs are listed for MH Rise (the server keeps each
-game's hubs apart), so this isn't crossplay with MHGU.
+The game's **Local Play** works over the internet through hub servers (`hub.mekcck.online` by default, port 39510). The
+client reads MHGU v4 `HUBS4` records and also publishes rooms in link-protocol-4's lobby pool, while retaining this port's
+Rise pools (`0x5202` and `0x5201`) for compatible servers. The relayed game frames remain Rise-specific, so the shared
+lobby protocol does not make MH Rise and MHGU game traffic compatible. Create a hub in Local Play and it's listed there;
+search for hubs and the ones listed show up. Nobody needs to forward a port: the server connects the players and passes their traffic.
 
 The game's packets go by UDP when it gets through (through the hub server's UDP relay, or straight to the host's port
 on a direct join), and by the TCP connection when it doesn't: a lost packet on TCP holds up the ones behind it, which
@@ -244,8 +244,9 @@ Settings, under **Multiplayer** in the settings panel (saved as text files in th
 | Search hosts | `hub_hosts` | Other phones' `IP[:port]`, asked directly for their hub (same Wi-Fi, or a forwarded port). |
 | Port | `hub_port` | The port a created hub listens on for direct joins, TCP and UDP (default 39510, 0 off). |
 
-The hub servers' protocol is the one documented in MHGU for Android's `server/`; the client here is this port's own
-code (`runtime/src/nnsdk/ldn.cpp`), with its own link protocol between the players.
+The optional `modules/mhgu_hub/` parser handles MHGU's v4 `HUBS4` records. The server header keeps server protocol `1`;
+the v4 directory path uses link-pool tag `4`, while `0x5202`/`0x5201` remain available for legacy Rise servers. Player
+handshake/data frames remain Rise-specific.
 
 ## How it works
 

@@ -29,6 +29,7 @@ This project is licensed under GPL-3.0-or-later. It uses or includes the followi
 | [volk](https://github.com/zeux/volk) | Vulkan function loader, so the driver can be the system's or the user's (`runtime/external/volk`, unmodified) | MIT, Copyright (c) 2018-2026 Arseny Kapoulkine (text in its `LICENSE.md`) |
 | [ree-save-editor](https://github.com/kvasszn/ree-save-editor) | The save formats (DSSS, Citrus) that `SaveData.java` reads and writes, and the 128 Citrus curves in `android/assets/citrus_curves.bin` (the game's own constants, as that project lists them); the code here is written from the format notes and checked against real saves | GPL-3.0 |
 | [MHGU-Relink](https://github.com/MEKCCK/MHGU-Relink) | NVN/Vulkan compatibility adaptations, including viewport/scissor handling; scope documented in [docs/nvn-vulkan-adaptation.md](docs/nvn-vulkan-adaptation.md) | MIT, Copyright (c) 2026 Rokk (notice below) |
+| [MHGU-XX-Relink](https://github.com/MHRelink/MHGU-XX-Relink) | Reference for the v4 `HUBS4` lobby record layout in `modules/mhgu_hub/` | MIT, Copyright (c) 2026 Rokk (notice below) |
 
 Lossless Scaling and its `Lossless.dll` are not distributed here; the DLL must come from the user's own purchase.
 
@@ -63,9 +64,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-MHGU-Relink license (MIT):
+MHGU-Relink and MHGU-XX-Relink licenses (MIT):
 
-The license text below was checked at upstream commit [b3d75d41](https://github.com/MEKCCK/MHGU-Relink/blob/b3d75d41acb1aa0da95addec1e0325cc8af171b0/LICENSE) on 2026-11-28. The original reference revision for the adaptations is not recorded in this repository.
+The license text below was checked at upstream commit [b3d75d41](https://github.com/MEKCCK/MHGU-Relink/blob/b3d75d41acb1aa0da95addec1e0325cc8af171b0/LICENSE) on 2026-11-28. MHGU-XX-Relink's `LICENSE` at reference commit `5dda339` has the same MIT terms and Copyright (c) 2026 Rokk. The original reference revision for the adaptations is not recorded in this repository.
 
 ```
 MIT License

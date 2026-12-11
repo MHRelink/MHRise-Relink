@@ -3,7 +3,7 @@
 //  - through hub servers (the protocol of MHGU for Android's server/): a created network is listed
 //    there for players with the same matchmaking key, the game's Scan shows the listed ones, and Connect joins one
 //    through the server, which splices the player's connection to one the host opens for it. Nobody forwards a port.
-//    Hubs are listed under this port's own link protocol (kLinkProtocol), so MH Rise only ever sees MH Rise hubs.
+//    The MHGU v4 directory also lists protocol-4 pools (HUBS4); this port's player links still use Rise's protocol.
 //  - directly: the host also listens on a TCP port (<datos>/hub_port, 0: off), and Scan asks the addresses in
 //    <datos>/hub_hosts (one host[:port] per line) for their network, and the phones on the same Wi-Fi or hotspot, found
 //    by themselves: Scan broadcasts a probe ("MHRL", u16 link protocol, room[16]) to UDP port kDiscoveryPort on each
@@ -18,7 +18,7 @@
 //
 // Server control frames: u32 size (of what follows), u8 type, payload, little endian. The first one has a header:
 // "MHGS", u16 server protocol (1), u16 link protocol, room[16] (SHA-256 of the key, the first 16 bytes; zeros without
-// a key). LIST -> HUBS (u32 count, count x (u64 id, NetworkInfo)); HOST + NetworkInfo -> HOSTED (u64 id), then UPDATE
+// a key). Rise LIST -> HUBS (u32 count, count x (u64 id, NetworkInfo)); v4 LIST -> HUBS4 (type 21, records of u64 id, u16 link protocol, code[8], NetworkInfo); HOST + NetworkInfo -> HOSTED (u64 id), then UPDATE
 // / PING from the host and INCOMING (u64 ticket) / PING to it; ATTACH + ticket and JOIN + hub id -> SPLICED (u32 pair,
 // u64 secret: for the server's UDP relay, servers without one send nothing), after which the connection is a link.
 //
@@ -65,6 +65,10 @@
 #include "nnsdk/activity.h"
 #include "nnsdk/os.h"
 #include "nnsdk/types.h"
+#if __has_include("mhgu_hub/mhgu_hub.h")
+#include "mhgu_hub/mhgu_hub.h"
+#define LDN_HAS_MHGU_HUB_V4 1
+#endif
 
 namespace nn::ldn {
 
@@ -140,7 +144,7 @@ using Info = std::array<uint8_t, kInfoSize>;
 // ---- settings ---------------------------------------------------------------------------------------------------------
 
 constexpr uint16_t kServerProtocol = 1;
-constexpr uint16_t kLinkProtocol = 0x5202;  // 'R', 2: MH Rise's hubs, apart from MHGU's (2, 3) and MH4U's (0x4D01)
+constexpr uint16_t kLinkProtocol = 0x5202;  // Legacy Rise pool; protocol 4 is the separate MHGU directory pool.
 constexpr uint16_t kLinkVersion = 2;         // 2: UDP and pings both ways
 // Builds before the UDP links: TCP only, the station pings the host, and they list under their own link protocol. A
 // host lists itself under both and takes their hellos too; a search lists both, and a join speaks the hub's version.
@@ -148,8 +152,12 @@ constexpr uint16_t kLinkProtocolV1 = 0x5201, kLinkVersionV1 = 1;
 constexpr uint16_t kDefaultPort = 39510;
 constexpr uint16_t kDiscoveryPort = 39511;
 constexpr int kDiscoveryMs = 600;
-// (Not the MHGU hub servers: their owners asked for MH Rise hubs to stay off them.)
-constexpr const char* kDefaultServers[] = {"meoli.viewdns.net"};
+constexpr const char* kDefaultServers[] = {"hub.mekcck.online"};
+#ifdef LDN_HAS_MHGU_HUB_V4
+constexpr size_t kHubProtocolsPerServer = 3;
+#else
+constexpr size_t kHubProtocolsPerServer = 2;
+#endif
 constexpr const char* kRetiredServer = "morerokk-mhgurecomp-ldnserver.duckdns.org";  // never used, even if listed
 
 struct Endpoint {
@@ -1097,8 +1105,8 @@ std::vector<Found> list_server(int index, const Endpoint& server, const std::arr
     const std::vector<uint8_t> f = make_frame(kList, server_header(room, protocol));
     uint8_t type;
     std::vector<uint8_t> p;
-    if (send_all(fd, f.data(), f.size()) && read_frame(fd, &type, &p, kMaxServerFrame, kAnswerTimeoutMs) && type == kHubs &&
-        p.size() >= 4) {
+    const bool answered = send_all(fd, f.data(), f.size()) && read_frame(fd, &type, &p, kMaxServerFrame, kAnswerTimeoutMs);
+    if (answered && type == kHubs && p.size() >= 4) {
         const uint32_t count = get32(p.data());
         for (uint32_t i = 0; i < count && 4 + (i + 1) * (8 + kInfoSize) <= p.size(); i++) {
             Found h;
@@ -1110,6 +1118,25 @@ std::vector<Found> list_server(int index, const Endpoint& server, const std::arr
             out.push_back(h);
         }
     }
+#ifdef LDN_HAS_MHGU_HUB_V4
+    else if (answered && protocol >= nnsdk::mhgu_hub::kHubs4MinLinkProtocol &&
+             type == nnsdk::mhgu_hub::kHubs4Message) {
+        std::vector<nnsdk::mhgu_hub::HubRecord> hubs;
+        if (nnsdk::mhgu_hub::parse_hubs4(p, &hubs)) {
+            for (const auto& entry : hubs) {
+                if (entry.link_protocol != protocol) continue;
+                Found h;
+                h.server = index;
+                h.protocol = entry.link_protocol;
+                // The hub uses protocol 4 for routing; game frames remain this port's Rise protocol.
+                h.version = kLinkVersion;
+                h.hub = entry.id;
+                h.info = entry.info;
+                out.push_back(h);
+            }
+        }
+    }
+#endif
     ::close(fd);
     return out;
 }
@@ -1162,15 +1189,21 @@ Result scan(NetworkInfo* out, int* count, int max, const ScanFilter& filter) {
     const std::vector<Endpoint> hosts = search_hosts();
     const std::array<uint8_t, 16> room = room_of_key();
     // (this version's hubs first: a newer host is also listed for older builds, and the duplicate is dropped below)
-    std::vector<std::vector<Found>> results(2 * servers.size() + hosts.size() + 1);
+    std::vector<std::vector<Found>> results(kHubProtocolsPerServer * servers.size() + hosts.size() + 1);
     std::vector<std::thread> threads;
     for (size_t i = 0; i < servers.size(); i++) {
         threads.emplace_back([&, i] { results[i] = list_server(static_cast<int>(i), servers[i], room, kLinkProtocol); });
         threads.emplace_back(
             [&, i] { results[servers.size() + i] = list_server(static_cast<int>(i), servers[i], room, kLinkProtocolV1); });
+#ifdef LDN_HAS_MHGU_HUB_V4
+        threads.emplace_back([&, i] {
+            results[2 * servers.size() + i] =
+                list_server(static_cast<int>(i), servers[i], room, nnsdk::mhgu_hub::kMhguLinkProtocolV4);
+        });
+#endif
     }
     for (size_t i = 0; i < hosts.size(); i++)
-        threads.emplace_back([&, i] { results[2 * servers.size() + i] = query_host(hosts[i]); });
+        threads.emplace_back([&, i] { results[kHubProtocolsPerServer * servers.size() + i] = query_host(hosts[i]); });
     size_t nearby = 0;
     threads.emplace_back([&] {
         std::vector<Endpoint> found = discover_lan(room);
@@ -1342,8 +1375,13 @@ Result create(const NetworkConfig& config_ref, const SecurityConfig& security_re
     }
     start_udp(g_listen >= 0 ? port : 0, generation, true);
     const std::vector<Endpoint> servers = hub_servers();
-    for (const Endpoint& s : servers)
-        for (uint16_t protocol : {kLinkProtocol, kLinkProtocolV1}) std::thread(host_on_server, s, generation, protocol).detach();
+    for (const Endpoint& s : servers) {
+        for (uint16_t protocol : {kLinkProtocol, kLinkProtocolV1})
+            std::thread(host_on_server, s, generation, protocol).detach();
+#ifdef LDN_HAS_MHGU_HUB_V4
+        std::thread(host_on_server, s, generation, nnsdk::mhgu_hub::kMhguLinkProtocolV4).detach();
+#endif
+    }
     printf("[ldn] network created (%u players at most; %zu hub servers, port %u)\n", g_info[kNiNodeMax], servers.size(), port);
     set_state(State_AccessPointCreated);
     return ResultSuccess;

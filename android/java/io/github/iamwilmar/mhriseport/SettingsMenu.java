@@ -683,9 +683,9 @@ final class SettingsMenu implements RiseOptionalModules.Menu {
     // Local Play over the internet (runtime/src/nnsdk/ldn.cpp): hubs created in the game's Local Play are listed on the
     // hub servers, and the game's hub search shows theirs. Saved as plain text files in the game folder: hub_servers (one
     // per line, "#" in front for one switched off, "off" for none), hub_key, hub_hosts and hub_port. Read when a hub is
-    // created or searched for, so changes apply without a restart. Not the MHGU hub servers: their owners asked for
-    // MH Rise hubs to stay off them.
-    private static final String[] DEFAULT_SERVERS = {"meoli.viewdns.net"};
+    // created or searched for, so changes apply without a restart. Rooms use MHGU's v4 directory pool while game frames
+    // stay Rise-specific; sharing a lobby server does not enable MHGU game compatibility.
+    private static final String[] DEFAULT_SERVERS = {"hub.mekcck.online"};
     private static final String RETIRED_SERVER = "morerokk-mhgurecomp-ldnserver.duckdns.org";
 
     private List<String> lines(String name) {
@@ -731,9 +731,9 @@ final class SettingsMenu implements RiseOptionalModules.Menu {
     }
 
     private void buildMultiplayer() {
-        note(tr("Local Play over the internet: hubs you create in the game's Local Play are listed on the hub servers below, "
-                + "and searching for hubs shows the ones there. Only MH Rise players are listed (not MHGU's). No port "
-                + "forwarding needed.", "通过互联网使用「本地联机」。创建或搜索集会区域时会使用下列服务器，只显示《崛起》的玩家，无需端口转发。"));
+        note(tr("Local Play over the internet uses the MHGU v4 HUBS4 directory and link-protocol-4 pool. Game frames remain "
+                + "Rise-specific, so this does not enable MHGU game compatibility. No port forwarding needed.",
+                "通过互联网使用「本地联机」，大厅列表使用 MHGU v4 的 HUBS4 格式和协议 4 匹配池。游戏数据仍使用《崛起》自身协议，因此不代表与 MHGU 游戏互通；无需端口转发。"));
         header(tr("Matchmaking", "匹配"));
         List<String> key = lines("hub_key");
         row(tr("Matchmaking key", "匹配密钥"), key.isEmpty() ? tr("None", "无") : "••••",
