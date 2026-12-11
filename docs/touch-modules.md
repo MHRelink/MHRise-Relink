@@ -158,6 +158,8 @@ entries; enabling it restores them. `modules/wheel_combos` controls the A/X/ZR w
 so both can be enabled together. Combo mappings, controller/keyboard bindings and stored layout
 data remain intact. Deleting the standalone button module restores the original display policy on rebuild.
 
+`modules/item_bar_touch` owns the item-bar swipe and tap-to-use input. It installs its own Lua bounds probe, captures only pointers that start on the live item bar, sends Y on a short tap, and keeps the v49 Hold-L / D-pad swipe modes. Removing the directory removes the module behavior; the optional bridge clears its deployed probe and stale bounds file on the next launch.
+
 `modules/ammo_hud_layout` adds the independent Ammo / 子弹袋 handle to the existing HUD editor.
 It moves the dedicated quest bullet/coating HUD View once, keeping descendant panels and contents
 in the same coordinate space. Its Java file owns the handle geometry; its Lua file owns the

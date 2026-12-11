@@ -890,9 +890,9 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_iamwilmar_mhriseport_GameActivi
 extern "C" JNIEXPORT jboolean JNICALL Java_io_github_iamwilmar_mhriseport_GameActivity_nativeRadialGeometry(
     JNIEnv* env, jclass, jfloatArray out) {
 #ifdef MHRISE_LUA_DEBUG
-    float geometry[5];
-    if (out && env->GetArrayLength(out) >= 5 && rise_touch::radial_geometry(geometry)) {
-        env->SetFloatArrayRegion(out, 0, 5, geometry);
+    float geometry[6];
+    if (out && env->GetArrayLength(out) >= 6 && rise_touch::radial_geometry(geometry)) {
+        env->SetFloatArrayRegion(out, 0, 6, geometry);
         return JNI_TRUE;
     }
 #endif

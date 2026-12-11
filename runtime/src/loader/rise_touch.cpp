@@ -21,7 +21,7 @@ std::atomic<int64_t> sampled{0};
 std::atomic<bool> interacting_now{false};
 std::atomic<int64_t> last_sample{0}, retry_after{0};
 std::mutex radial_mutex;
-std::array<float, 5> radial{};
+std::array<float, 6> radial{};
 int64_t now_ms() { return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count(); }
 constexpr char game_state[] =
 #include "rise_game_state.lua.h"
@@ -92,7 +92,7 @@ struct Runtime {
 unsigned state() {
     return now_ms() - sampled.load(std::memory_order_acquire) < 300 ? flags.load() : Menu;
 }
-bool radial_geometry(float out[5]) {
+bool radial_geometry(float out[6]) {
     const auto current = state();
     if (!(current & HuntHud) || (current & (Menu | ItemPouch))) return false;
     std::lock_guard lock(radial_mutex);
@@ -153,20 +153,20 @@ void update(const Module &main, rise::Tdb &db, uintptr_t context, uintptr_t mana
                 lua_pop(L, 1);
             }
         }
-        std::array<float, 5> geometry{};
+        std::array<float, 6> geometry{};
         if ((result & HuntHud) && !(result & (Menu | ItemPouch)) && r.radial_geometry != LUA_NOREF) {
             lua_rawgeti(L, LUA_REGISTRYINDEX, r.radial_geometry);
-            if (lua_pcall(L, 0, 5, 0)) r.error();
+            if (lua_pcall(L, 0, 6, 0)) r.error();
             else {
                 bool valid = true;
-                for (int i = 0; i < 5; ++i) {
-                    geometry[i] = float(lua_tonumber(L, -5 + i));
-                    valid &= lua_isnumber(L, -5 + i) && std::isfinite(geometry[i]);
+                for (int i = 0; i < 6; ++i) {
+                    geometry[i] = float(lua_tonumber(L, -6 + i));
+                    valid &= lua_isnumber(L, -6 + i) && std::isfinite(geometry[i]);
                 }
-                lua_pop(L, 5);
+                lua_pop(L, 6);
                 if (!valid || geometry[0] < 0 || geometry[0] > 1 || geometry[1] < 0 || geometry[1] > 1 ||
                         geometry[2] <= 0 || geometry[2] > 1 || geometry[3] <= 0 || geometry[3] > 1 ||
-                        (geometry[4] != 0 && geometry[4] != 1)) geometry = {};
+                        (geometry[4] != 0 && geometry[4] != 1) || geometry[5] <= 0 || geometry[5] > 10) geometry = {};
             }
         }
         { std::lock_guard lock(radial_mutex); radial = geometry; }

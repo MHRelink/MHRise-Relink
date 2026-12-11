@@ -47,6 +47,21 @@ final class RiseOptionalModules {
         void validateImport(JSONObject json, java.util.Map<String, byte[]> files) throws JSONException, java.io.IOException {}
         void importFiles(java.util.Map<String, byte[]> files) throws java.io.IOException {}
         void reset() {}
+        boolean radialTouchDown(int id, float x, float y, float[] geometry, long now) { return false; }
+        void radialTouchMove(int id, float x, float y) {}
+        void radialTouchUp(int id, float x, float y, long now) {}
+        void radialTouchUpdate(long now, boolean visible) {}
+        long radialTouchButtons() { return 0; }
+        float radialTouchX() { return 0; }
+        float radialTouchY() { return 0; }
+        boolean radialTouchActive() { return false; }
+        void radialTouchCancel() {}
+        boolean itemBarTouchDown(int id, float x, float y, float rawX, float rawY, int state,
+                                 boolean enabled, TouchPad pad, long now) { return false; }
+        void itemBarTouchMove(int id, float x, float y, long now) {}
+        void itemBarTouchUp(int id, float x, float y, long now, boolean cancelled) {}
+        long itemBarTouchButtons(long now) { return 0; }
+        boolean itemBarTouchActive() { return false; }
         void close() {}
         void foreground(boolean active) {}
         String[] flags() { return new String[0]; }
@@ -92,7 +107,7 @@ final class RiseOptionalModules {
             "RiseBindlessArraysModule", "RiseMesaCacheModule", "RiseBakedDriverModule", "RiseWheelGlowModule",
             "RiseControlsExportModule", "RiseHudProbeModule", "RisePalamuteRide", "RiseBowStickX", "RiseComboBranchesOnly",
             "RiseWirebugMode", "RiseWheelCameraSwipe", "RiseHudAdjustmentModule",
-            "RisePowerHudModule", "RiseWheelCombosModule", "RiseQuestTouchA", "RiseThermalHudModule"};
+            "RisePowerHudModule", "RiseWheelCombosModule", "RiseQuestTouchA", "RiseThermalHudModule", "RiseRadialTouch", "RiseItemBarTouch"};
     static final Module ACTION_BARS = loadActionBars();
     static final RiseOptionalModules EMPTY = new RiseOptionalModules();
     private final ArrayList<Module> modules = new ArrayList<>();
@@ -114,13 +129,24 @@ final class RiseOptionalModules {
             try {
                 Class.forName("io.github.iamwilmar.mhriseport." + name)
                         .getDeclaredMethod("prepareLaunch", Context.class).invoke(null, context);
-            } catch (ClassNotFoundException | NoSuchMethodException absent) {
+            } catch (ClassNotFoundException removed) {
+                if (context != null && "RiseItemBarTouch".equals(name)) cleanupItemBarTouch(context);
+            } catch (NoSuchMethodException absent) {
                 // Most modules only run after the game opens.
             } catch (ReflectiveOperationException | LinkageError | RuntimeException error) {
                 System.err.println("[optional launch] " + name + ": " + error);
             }
         }
     }
+    private static void cleanupItemBarTouch(Context context) {
+        File files = context.getFilesDir();
+        for (String path : new String[] {"reframework/autorun/dsh_item_bar_bounds.lua",
+                "reframework/autorun/dsh_item_bar_bounds.lua.tmp", "item_touch_bounds.txt", "item_touch_bounds.txt.tmp"}) {
+            try { java.nio.file.Files.deleteIfExists(new File(files, path).toPath()); }
+            catch (java.io.IOException error) { System.err.println("[optional cleanup] item bar touch: " + error); }
+        }
+    }
+
     RiseOptionalModules(SharedPreferences prefs, Context context) {
         for (String name : CLASSES) {
             try {
@@ -155,6 +181,29 @@ final class RiseOptionalModules {
         if (json != null) for (Module m : modules) m.validateImport(json, files);
     }
     void reset() { for (Module m : modules) m.reset(); }
+    boolean radialTouchDown(int id, float x, float y, float[] geometry, long now) {
+        for (Module m : modules) if (m.radialTouchDown(id, x, y, geometry, now)) return true;
+        return false;
+    }
+    void radialTouchMove(int id, float x, float y) { for (Module m : modules) m.radialTouchMove(id, x, y); }
+    void radialTouchUp(int id, float x, float y, long now) { for (Module m : modules) m.radialTouchUp(id, x, y, now); }
+    void radialTouchUpdate(long now, boolean visible) { for (Module m : modules) m.radialTouchUpdate(now, visible); }
+    long radialTouchButtons() { long buttons = 0; for (Module m : modules) buttons |= m.radialTouchButtons(); return buttons; }
+    float radialTouchX() { for (Module m : modules) if (m.radialTouchActive()) return m.radialTouchX(); return 0; }
+    float radialTouchY() { for (Module m : modules) if (m.radialTouchActive()) return m.radialTouchY(); return 0; }
+    boolean radialTouchActive() { for (Module m : modules) if (m.radialTouchActive()) return true; return false; }
+    void radialTouchCancel() { for (Module m : modules) m.radialTouchCancel(); }
+    boolean itemBarTouchDown(int id, float x, float y, float rawX, float rawY, int state,
+                             boolean enabled, TouchPad pad, long now) {
+        for (Module m : modules) if (m.itemBarTouchDown(id, x, y, rawX, rawY, state, enabled, pad, now)) return true;
+        return false;
+    }
+    void itemBarTouchMove(int id, float x, float y, long now) { for (Module m : modules) m.itemBarTouchMove(id, x, y, now); }
+    void itemBarTouchUp(int id, float x, float y, long now, boolean cancelled) {
+        for (Module m : modules) m.itemBarTouchUp(id, x, y, now, cancelled);
+    }
+    long itemBarTouchButtons(long now) { long buttons = 0; for (Module m : modules) buttons |= m.itemBarTouchButtons(now); return buttons; }
+    boolean itemBarTouchActive() { for (Module m : modules) if (m.itemBarTouchActive()) return true; return false; }
     void close() { for (Module m : modules) m.close(); }
     void foreground(boolean value) { for (Module m : modules) m.foreground(value); }
     String[] flags() {

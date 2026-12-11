@@ -51,6 +51,6 @@ return function()
     end
     if child or count < 4 or rx < 1 or ry < 1 or rx > width / 2 or ry > height / 2 then return nil end
     -- Include the icon plates around their measured centers.
-    return x / width, y / height, rx * 1.25 / width, ry * 1.25 / height, mode
+    return x / width, y / height, rx * 1.25 / width, ry * 1.25 / height, mode, width / height
 end
 )lua"

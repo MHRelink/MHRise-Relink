@@ -14,6 +14,6 @@ constexpr bool wirebug_state_active(unsigned state) {
 }
 void update(const Module &, rise::Tdb &, uintptr_t context, uintptr_t manager, uintptr_t encoded_base);
 unsigned state();
-bool radial_geometry(float out[5]);
+bool radial_geometry(float out[6]);
 void interacting(bool active);
 }

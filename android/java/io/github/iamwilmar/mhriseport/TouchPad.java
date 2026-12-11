@@ -189,7 +189,7 @@ final class TouchPad extends View {
     private static final class Finger {
         int id = -1;
         Ctl ctl;          // null: no es de ningún control (va al HUD, si es el primero)
-        boolean hud, modWindow, radial, buttonCameraCandidate;
+        boolean hud, modWindow, radial, itemBar, buttonCameraCandidate;
         float x0, y0, x, y;
         long down;
         boolean moved;
@@ -218,8 +218,7 @@ final class TouchPad extends View {
     private final RiseButtonCameraSwipe buttonCameraSwipe = new RiseButtonCameraSwipe();
     private final RiseButtonPulse tapInput = new RiseButtonPulse();
     private final RiseAutoZr autoZr = new RiseAutoZr();
-    private final RiseRadialTouch radial = new RiseRadialTouch();
-    private final float[] radialGeometry = new float[5];
+    private final float[] radialGeometry = new float[6];
     private boolean radialVisible;
     private final RiseFloatingStick floatingStick = new RiseFloatingStick();
     private final RiseTouchOutput output = new RiseTouchOutput();
@@ -255,14 +254,15 @@ final class TouchPad extends View {
             removeCallbacks(wheelExpiry);
             buttonCameraSwipe.cancel();
             tapInput.cancel();
-            radial.cancel();
+            cfg.optional().radialTouchCancel();
             for (Finger f : fingers) {
                 if (f.id < 0 || f.ctl != null || f.modWindow) continue;
+                if (f.itemBar) { f.id = -1; f.itemBar = false; continue; }
                 if (f.hud) host.touchPoint(MotionEvent.ACTION_CANCEL, f.x, f.y,
                         SystemClock.uptimeMillis() * 1_000_000L, getWidth(), getHeight());
                 if (f.camera) rx = ry = 0;
                 f.id = -1;
-                f.hud = f.camera = f.radial = false;
+                f.hud = f.camera = f.radial = f.itemBar = false;
                 f.buttonCameraCandidate = false;
                 f.gesture.cancel();
             }
@@ -276,6 +276,7 @@ final class TouchPad extends View {
             invalidate();
         }
         radialVisible = host.radialGeometry(radialGeometry);
+        if (radialVisible) refreshRadialViewport();
     }
     private final boolean[] latched = new boolean[Ctl.values().length];  // tap to hold: pressed until tapped again
     private float lx, ly, rx, ry;
@@ -517,6 +518,8 @@ final class TouchPad extends View {
     }
 
     private float contentLeft, contentTop, contentRight, contentBottom;
+    private float surfaceLeft, surfaceTop, surfaceWidth, surfaceHeight;
+    private float radialLeft, radialTop, radialRight, radialBottom;
     private int contentWidth, contentHeight;
     private long contentChecked = -1000;
     private final int[] gameLocation = new int[2], padLocation = new int[2];
@@ -547,10 +550,28 @@ final class TouchPad extends View {
                 else if (ini.on("aspect_stretch")) aspect = 0;
             }
         } catch (RuntimeException ignored) { }
+        surfaceLeft = left; surfaceTop = top; surfaceWidth = w; surfaceHeight = h;
         float[] viewport = RiseMapLayout.viewport(w, h, aspect, left, top);
         contentLeft = viewport[0]; contentTop = viewport[1];
         contentRight = viewport[2]; contentBottom = viewport[3];
     }
+
+    private void refreshRadialViewport() {
+        if (surfaceWidth <= 0 || surfaceHeight <= 0 || !Float.isFinite(radialGeometry[5]) || radialGeometry[5] <= 0) {
+            radialLeft = contentLeft; radialTop = contentTop; radialRight = contentRight; radialBottom = contentBottom;
+            return;
+        }
+        float aspect = radialGeometry[5];
+        int width = Math.round(surfaceWidth), height = Math.round(surfaceHeight);
+        float shape = (float) width / height;
+        if (shape > aspect + .01f) width = Math.max(1, Math.round(height * aspect));
+        else if (shape < aspect - .01f) height = Math.max(1, Math.round(width / aspect));
+        radialLeft = surfaceLeft + (Math.round(surfaceWidth) - width) / 2;
+        radialTop = surfaceTop + (Math.round(surfaceHeight) - height) / 2;
+        radialRight = radialLeft + width; radialBottom = radialTop + height;
+    }
+    private float radialX(float x) { return radialRight > radialLeft ? (x - radialLeft) / (radialRight - radialLeft) : Float.NaN; }
+    private float radialY(float y) { return radialBottom > radialTop ? (y - radialTop) / (radialBottom - radialTop) : Float.NaN; }
 
     @SuppressLint("ClickableViewAccessibility")
     @Override
@@ -581,7 +602,7 @@ final class TouchPad extends View {
                 f.wheelTapSelected = false;
                 f.mask = 0;
                 f.dirs = 0;
-                f.hud = f.camera = f.radial = false;
+                f.hud = f.camera = f.radial = f.itemBar = false;
                 f.buttonCameraCandidate = false;
                 f.gesture.cancel();
                 f.modWindow = !editing && host.modTouch(MotionEvent.ACTION_DOWN, f.id,
@@ -595,10 +616,13 @@ final class TouchPad extends View {
                     break;
                 }
                 f.ctl = null;
+                f.itemBar = cfg.optional().itemBarTouchDown(f.id, f.x, f.y, e.getRawX(index), e.getRawY(index),
+                        gameState, inputActive && !editing && cfg.touchOn, this, SystemClock.uptimeMillis());
+                if (f.itemBar) break;
                 if (!editing && cfg.touchOn && radialVisible) {
                     refreshContent();
-                    f.radial = radial.down(f.id, (f.x - contentLeft) / (contentRight - contentLeft),
-                            (f.y - contentTop) / (contentBottom - contentTop), radialGeometry, f.down);
+                    refreshRadialViewport();
+                    f.radial = cfg.optional().radialTouchDown(f.id, radialX(f.x), radialY(f.y), radialGeometry, f.down);
                     if (f.radial) { host.tick(); break; }
                 }
                 if (!editing && wheelTapDown(f)) { invalidate(); break; }
@@ -656,8 +680,11 @@ final class TouchPad extends View {
                     f.y = e.getY(i);
                     if (Math.hypot(f.x - f.x0, f.y - f.y0) > getHeight() * 0.025f) f.moved = true;
                     if (f.radial) {
-                        radial.move(f.id, (f.x - contentLeft) / (contentRight - contentLeft),
-                                (f.y - contentTop) / (contentBottom - contentTop));
+                        cfg.optional().radialTouchMove(f.id, radialX(f.x), radialY(f.y));
+                        continue;
+                    }
+                    if (f.itemBar) {
+                        cfg.optional().itemBarTouchMove(f.id, f.x, f.y, SystemClock.uptimeMillis());
                         continue;
                     }
                     if (f.wheelTapOwner != null) continue;
@@ -726,9 +753,11 @@ final class TouchPad extends View {
                                 e.getRawX(i), e.getRawY(i));
                         f.modWindow = false;
                     } else if (f.radial) {
-                        radial.up(f.id, (e.getX(i) - contentLeft) / (contentRight - contentLeft),
-                                (e.getY(i) - contentTop) / (contentBottom - contentTop), e.getEventTime());
+                        cfg.optional().radialTouchUp(f.id, radialX(e.getX(i)), radialY(e.getY(i)), e.getEventTime());
                         f.radial = false;
+                    } else if (f.itemBar) {
+                        cfg.optional().itemBarTouchUp(f.id, e.getX(i), e.getY(i), SystemClock.uptimeMillis(), all);
+                        f.itemBar = false;
                     } else if (f.wheelTapOwner != null) {
                         int wheel = wheelIndex(f.wheelTapOwner);
                         f.mask = 0;
@@ -1010,11 +1039,13 @@ final class TouchPad extends View {
         update(false);
     }
 
+    void refreshItemBarTouchInput() { update(); }
+
     private void update(boolean moving) {
         publishHudLayout();
         long now = SystemClock.uptimeMillis();
-        radial.update(now, inputActive && !editing && radialVisible);
-        long buttons = pulse;
+        cfg.optional().radialTouchUpdate(now, inputActive && !editing && radialVisible);
+        long buttons = pulse | cfg.optional().itemBarTouchButtons(now);
         if (tapInput.active()) {
             if (cfg.optional().screenGestureAEnabled(gameState)) buttons |= tapInput.buttons(now);
             else tapInput.cancel();
@@ -1049,10 +1080,10 @@ final class TouchPad extends View {
         if (on == 0 && (rx != 0 || ry != 0)) on |= 2;  // (the last swipe's stick going back to the middle)
         sticksOn = on;
         float rightX = rx, rightY = ry;
-        if (radial.active()) {
-            buttons |= radial.buttons();
+        if (cfg.optional().radialTouchActive()) {
+            buttons |= cfg.optional().radialTouchButtons();
             on |= 2;
-            rightX = radial.x(); rightY = radial.y();
+            rightX = cfg.optional().radialTouchX(); rightY = cfg.optional().radialTouchY();
         }
         long stickAssist = cfg.optional().stickButtons(inputActive && !editing, gameState, (on & 1) != 0, lx, ly, buttons);
         buttons |= stickAssist;
@@ -1065,7 +1096,7 @@ final class TouchPad extends View {
         }
         removeCallbacks(assistPoll);
         if (inputActive && isAttachedToWindow())
-            postDelayed(assistPoll, RiseTouchOutput.pollDelay(tapInput.active() || radial.active(),
+            postDelayed(assistPoll, RiseTouchOutput.pollDelay(tapInput.active() || cfg.optional().radialTouchActive() || cfg.optional().itemBarTouchActive(),
                     buttons != 0 || on != 0 || hudTaken()));
         if (editing) invalidate();
         else if (moving && (animateControls || floatingMode())) {
@@ -1170,6 +1201,7 @@ final class TouchPad extends View {
             f.ctl = null;
             f.hud = false;
             f.radial = false;
+            f.itemBar = false;
             f.camera = false;
             f.buttonCameraCandidate = false;
             f.gesture.cancel();
@@ -1183,7 +1215,7 @@ final class TouchPad extends View {
         removeCallbacks(cameraStop);
         buttonCameraSwipe.cancel();
         tapInput.cancel();
-        radial.cancel();
+        cfg.optional().radialTouchCancel();
         autoZr.reset();
         cfg.optional().reset();
         removeCallbacks(wheelExpiry);
