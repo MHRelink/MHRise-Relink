@@ -38,6 +38,7 @@ final class RiseOptionalModules {
         void load(SharedPreferences prefs) {}
         void attach(Context context) {}
         void settings(Menu ui, int page) {}
+        void luaSettings(Menu ui, GameActivity activity) {}
         void exportTo(JSONObject json) throws JSONException {}
         void importFrom(JSONObject json) throws JSONException {}
         void importFrom(JSONObject extensions, JSONObject root) throws JSONException {
@@ -106,7 +107,7 @@ final class RiseOptionalModules {
             "RiseWheelIconsModule", "RiseControllerBindingsModule", "RisePerformanceHudModule",
             "RiseBindlessArraysModule", "RiseMesaCacheModule", "RiseBakedDriverModule", "RiseWheelGlowModule",
             "RiseControlsExportModule", "RiseHudProbeModule", "RisePalamuteRide", "RiseBowStickX", "RiseComboBranchesOnly",
-            "RiseWirebugMode", "RiseWheelCameraSwipe", "RiseHudAdjustmentModule",
+            "RiseWirebugMode", "RiseWheelCameraSwipe", "RiseHudAdjustmentModule", "RiseLuaReloadModule",
             "RisePowerHudModule", "RiseWheelCombosModule", "RiseQuestTouchA", "RiseThermalHudModule", "RiseRadialTouch", "RiseItemBarTouch"};
     static final Module ACTION_BARS = loadActionBars();
     static final RiseOptionalModules EMPTY = new RiseOptionalModules();
@@ -164,6 +165,7 @@ final class RiseOptionalModules {
     }
     int size() { return modules.size(); }
     void settings(Menu ui, int page) { for (Module m : modules) m.settings(ui, page); }
+    void luaSettings(Menu ui, GameActivity activity) { for (Module m : modules) m.luaSettings(ui, activity); }
     void wheelSettings(Menu ui, int wheel) { for (Module m : modules) m.wheelSettings(ui, wheel); }
     boolean wheelCameraSwipe(int wheel) { for (Module m : modules) if (m.wheelCameraSwipe(wheel)) return true; return false; }
     void exportTo(JSONObject json) throws JSONException { for (Module m : modules) m.exportTo(json); }

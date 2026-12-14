@@ -22,10 +22,12 @@ final class ItemBarTouchGesture {
     int move(int id, float x, float y) {
         if (!owns(id) || !Float.isFinite(x) || !Float.isFinite(y) || vertical) return 0;
         float dx = x - stepX;
-        float dy = Math.abs(y - startY);
-        if (dy >= stepDistance && dy > Math.abs(dx)) vertical = true;
-        if (vertical || Math.abs(dx) < stepDistance || Math.abs(dx) < dy * 1.35f) return 0;
-        horizontal = true;
+        if (!horizontal) {
+            float dy = Math.abs(y - startY);
+            if (dy >= stepDistance && dy > Math.abs(dx)) vertical = true;
+            if (vertical || Math.abs(dx) < stepDistance || Math.abs(dx) < dy * 1.35f) return 0;
+            horizontal = true;
+        }
         int steps = (int) (Math.abs(dx) / stepDistance);
         if (steps == 0) return 0;
         stepX += Math.copySign(steps * stepDistance, dx);

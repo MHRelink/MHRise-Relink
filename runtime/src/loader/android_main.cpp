@@ -36,6 +36,9 @@
 #include "nnsdk/ini.h"
 #include "loader/imports.h"
 #include "nnsdk/picture_input.h"
+#ifdef RISE_ACTION_SOUND_FX
+#include "action_sound_fx/native/mod_sound.h"
+#endif
 #if __has_include("gyro_motion/motion.h")
 #include "gyro_motion/motion.h"
 #define RISE_OPTIONAL_GYRO 1
@@ -749,6 +752,10 @@ void* game_main(void*) {
 NnsdkWindow g_window_state;
 
 void on_cmd(android_app* app, int32_t cmd) {
+#ifdef RISE_ACTION_SOUND_FX
+    if (cmd == APP_CMD_PAUSE || cmd == APP_CMD_RESUME)
+        mod_lua::pause_sound_player(cmd == APP_CMD_PAUSE);
+#endif
     if (cmd == APP_CMD_INIT_WINDOW && app->window) {
         g_window_state.window = app->window;
         if (!g_cfg.native_window) {  // la primera: arranca el juego

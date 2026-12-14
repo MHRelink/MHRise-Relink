@@ -69,11 +69,21 @@ struct Subscriber {
   std::atomic<bool> enabled{true};
   std::string last_error[2];  // pre, post (each error is reported once, not every call)
 };
+struct SharedLayoutConflict : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+#if __has_include("lua_shared_hooks/folded.inl")
+#include "lua_shared_hooks/folded.inl"
+#define RISE_SHARED_HOOKS 1
+#endif
 struct Site {
   NativePatch
       patch; // Must be the first member: the generated entry loads its address.
   size_t stack_bytes{};
   std::vector<uint32_t> owners;
+#ifdef RISE_SHARED_HOOKS
+  FoldedSignatures folded;
+#endif
   std::vector<std::shared_ptr<Subscriber>> subscribers;
   std::atomic<size_t> active{0};
 };
@@ -271,28 +281,32 @@ void execute(Invocation &inv, size_t n, int ref, int argument) {
                                  ? lua_tostring(vm, -1)
                                  : "Non-string Lua hook error");
 }
-void build_arguments(Invocation &inv, NativeFrame &frame) {
-  const auto &result = inv.layout().result;
+void build_arguments(Invocation &inv, NativeFrame &frame, const Layout &layout) {
+  const auto &result = layout.result;
   // Win64 exposes the caller's aggregate result buffer before the context.
   // AArch64 keeps it separately in x8.
   bool hidden = result.kind == Kind::Value && result.size != 1 &&
                 result.size != 2 && result.size != 4 && result.size != 8;
   if (result.kind == Kind::Value && frame.x[8])
     inv.buffers.emplace_back(frame.x[8], result);
-  lua_createtable(vm, inv.layout().args.size() + hidden, 0);
+  lua_createtable(vm, layout.args.size() + hidden, 0);
   if (hidden) {
     push_bits(vm, frame.x[8]);
     lua_rawseti(vm, -2, 1);
   }
-  for (size_t i = 0; i < inv.layout().args.size(); ++i) {
-    const auto &a = inv.layout().args[i];
+  for (size_t i = 0; i < layout.args.size(); ++i) {
+    const auto &a = layout.args[i];
     auto value = raw_at(a, frame);
-    if (a.type.kind == Kind::Reference && value)
-      inv.objects.emplace(value, a.type.id);
-    if ((a.type.kind == Kind::Value || a.type.kind == Kind::ByRef) && value)
-      inv.buffers.emplace_back(value, a.type);
     push_bits(vm, value);
     lua_rawseti(vm, -2, i + 1 + hidden);
+    if (!value) continue;
+#ifdef RISE_SHARED_HOOKS
+    if (!static_cast<Site *>(frame.site)->folded.permits(inv.callbacks.front()->owner, a)) continue;
+#endif
+    if (a.type.kind == Kind::Reference)
+      inv.objects.emplace(value, a.type.id);
+    if (a.type.kind == Kind::Value || a.type.kind == Kind::ByRef)
+      inv.buffers.emplace_back(value, a.type);
   }
   inv.args = luaL_ref(vm, LUA_REGISTRYINDEX);
 }
@@ -341,14 +355,27 @@ uint64_t changed_argument(Invocation &inv, const Argument &a, int value,
 }
 bool before(Invocation &inv, NativeFrame &frame) {
   bool skip = false;
-  auto count = inv.layout().args.size();
-  std::vector<uint64_t> pending(count);
+#ifdef RISE_SHARED_HOOKS
+  auto *layout = &inv.layout();
+#endif
+  std::vector<uint64_t> pending;
   for (size_t n = 0; n < inv.callbacks.size(); ++n) {
     auto &s = *inv.callbacks[n];
     if (!s.enabled || s.pre == LUA_NOREF)
       continue;
     int top = lua_gettop(vm);
     try {
+#ifdef RISE_SHARED_HOOKS
+      // Preserve previous callbacks' edits in the frame when switching signatures.
+      if (layout != &s.layout && !(*layout == s.layout)) {
+        luaL_unref(vm, LUA_REGISTRYINDEX, inv.args);
+        inv.args = LUA_NOREF;
+        build_arguments(inv, frame, s.layout);
+        layout = &s.layout;
+      }
+#endif
+      auto count = s.layout.args.size();
+      pending.resize(count);
       lua_rawgeti(vm, LUA_REGISTRYINDEX, inv.args);
       int original = lua_gettop(vm);
       size_t slots = lua_rawlen(vm, original);
@@ -360,7 +387,6 @@ bool before(Invocation &inv, NativeFrame &frame) {
         lua_rawseti(vm, draft, i);
       }
       execute(inv, n, s.pre, draft);
-      report_ok(s, false);
       auto action = pre_action(vm);
       if (hidden) {
         lua_rawgeti(vm, draft, 1);
@@ -370,16 +396,22 @@ bool before(Invocation &inv, NativeFrame &frame) {
       }
       for (size_t i = 0; i < count; ++i) {
         lua_rawgeti(vm, draft, i + 1 + hidden);
-        pending[i] =
-            changed_argument(inv, inv.layout().args[i], lua_gettop(vm),
-                             raw_at(inv.layout().args[i], frame));
+        const auto &a = s.layout.args[i];
+        const auto raw = raw_at(a, frame);
+        pending[i] = changed_argument(inv, a, lua_gettop(vm), raw);
+#ifdef RISE_SHARED_HOOKS
+        if (pending[i] != raw && !static_cast<Site *>(frame.site)->folded.permits(s.owner, a))
+          throw std::runtime_error("Cannot replace an argument with conflicting shared layouts");
+#endif
         lua_pop(vm, 1);
       }
       for (size_t i = 0; i < count; ++i) {
-        put_at(inv.layout().args[i], frame, pending[i]);
+        if (pending[i] == raw_at(s.layout.args[i], frame)) continue;
+        put_at(s.layout.args[i], frame, pending[i]);
         push_bits(vm, pending[i]);
         lua_rawseti(vm, original, i + 1 + hidden);
       }
+      report_ok(s, false);
       skip |= action == PreHookResult::SkipOriginal;
     } catch (const std::exception &e) {
       report_error(s, false, e.what());
@@ -423,7 +455,7 @@ void after(Invocation &inv, NativeFrame &frame) {
       report_ok(s, true);
       if (!lua_isnil(vm, -1)) {
         auto replacement =
-            changed_argument(inv, Argument{t, 0, 0}, lua_gettop(vm), result);
+            changed_argument(inv, Argument{s.layout.result, 0, 0}, lua_gettop(vm), result);
         if (t.kind == Kind::Void && replacement)
           throw std::runtime_error("Nonzero result for void method");
         if (t.kind == Kind::Value && result != replacement) {
@@ -484,9 +516,6 @@ void index_entries(uintptr_t encoded_base) {
   destinations.swap(targets);
   entries.swap(ordered);
 }
-struct SharedLayoutConflict : std::runtime_error {
-  using std::runtime_error::runtime_error;
-};
 void describe_site(Site &site, uint32_t method, const Layout &layout,
                    uintptr_t address) {
   site.stack_bytes = layout.stack_bytes;
@@ -513,8 +542,13 @@ void describe_site(Site &site, uint32_t method, const Layout &layout,
     distinguishable &= instance && !derives(owner, db->find("System.ValueType"));
     compatible &= layout == candidate;
     auto [where, fresh] = owners.emplace(owner, candidate);
-    if (!fresh && !(where->second == candidate))
+    if (!fresh && !(where->second == candidate)) {
+#ifdef RISE_SHARED_HOOKS
+      site.folded.add(owner, where->second, candidate);
+#else
       throw SharedLayoutConflict("Same receiver has incompatible signatures at shared entry");
+#endif
+    }
   }
   if (!distinguishable && !compatible)
     throw SharedLayoutConflict("Shared entry has no receiver to distinguish incompatible signatures");
@@ -523,6 +557,14 @@ void describe_site(Site &site, uint32_t method, const Layout &layout,
       site.owners.push_back(owner);
     std::sort(site.owners.begin(), site.owners.end());
   }
+#ifdef RISE_SHARED_HOOKS
+  if (!site.folded.common.empty()) {
+    auto owner = read<uint32_t>(db->methods, 12ull * method) & id_mask;
+    log_message(ANDROID_LOG_INFO, ("Shared hook entry: " + db->full_name(owner) + "." +
+        std::string(db->method(method, owner)) + " also sees calls to folded overloads of the same receiver").c_str());
+    return;
+  }
+#endif
   log_message(ANDROID_LOG_INFO, site.owners.empty()
       ? "Shared hook entry: methods with identical calling convention share callbacks"
       : "Shared hook entry: dispatching by runtime receiver type");
@@ -724,7 +766,7 @@ void dispatch_native(NativeFrame &frame) {
       ActiveCall active(invocation);
       invocation.top = lua_gettop(vm);
       try {
-        build_arguments(invocation, frame);
+        build_arguments(invocation, frame, invocation.layout());
         skip = before(invocation, frame);
       } catch (const std::exception &e) {
         log_message(ANDROID_LOG_ERROR, e.what());

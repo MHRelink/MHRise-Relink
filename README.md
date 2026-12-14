@@ -398,6 +398,10 @@ own windows, and so do **L3 + R3** on a controller (REFramework's own shortcut; 
 hotkey sets another, up to three buttons) and the **MOD** touch control, which shows up with scripts installed (Edit
 layout moves it, changes its look or hides it like any other control); Debug → **Lua / TDB** shows what the scripts did at start-up.
 
+Use **Mods & cheats → Reload Lua mods** to rerun enabled scripts during play. Changes to PAK files need a restart.
+Action Sound FX scripts can use `require("action_sound_player")` for audio and voice packs under `reframework/data`.
+Install the script and its sounds together. The Android player does not need the Windows DLL.
+
 This is an Android compatibility implementation of selected Lua APIs. It does not embed the Windows
 `dinput8.dll` or claim the complete upstream plugin API. The December 7, 2026 update was checked against
 REFramework nightly 01466 (`898a2848404dd38e103099e07f9bd23300672d5d`); Debug → **Lua / TDB** shows this

@@ -7,6 +7,9 @@
 #include "loader/live_read.h"
 #include "loader/lua_explorer.h"
 #include "loader/lua_data.h"
+#ifdef RISE_ACTION_SOUND_FX
+#include "action_sound_fx/native/mod_sound.h"
+#endif
 #include "loader/lua_frame_gc.h"
 #include "loader/lua_mod_hooks.h"
 #include "loader/lua_native_hooks.h"
@@ -558,8 +561,11 @@ bool initialize_resident(const Module &main, const fs::path &directory,
   mod_lua::open_imgui(L);
   mod_lua::open_values(L);
   mod_lua::open_data(L, directory.parent_path());
-  lua_getglobal(L, "package");
   const auto roots = mod_lua::framework_roots(directory.parent_path());
+#ifdef RISE_ACTION_SOUND_FX
+  mod_lua::add_sound_player(L, roots);
+#endif
+  lua_getglobal(L, "package");
   std::string search;
   for (const auto &root : roots) {
     auto dir = (root / "autorun").string();
@@ -702,6 +708,9 @@ size_t prepare_player_probe(const Module &main, const fs::path &directory) {
   }
 }
 void poll_player_request() {
+#ifdef RISE_ACTION_SOUND_FX
+  mod_lua::service_sound_player();
+#endif
   if (!player_probe)
     return;
   if (unlink(player_probe->request.c_str()) == 0)
@@ -786,6 +795,9 @@ void on_player_update(uintptr_t context, uintptr_t manager) {
       mod_lua::select_event_state(nullptr, nullptr);
       mod_lua::rollback(resident_vm.get(), 0);
       resident_vm.reset();
+#ifdef RISE_ACTION_SOUND_FX
+      mod_lua::reset_sound_player();
+#endif
       auto dir = p.script.parent_path();
       bool ok = initialize_resident(p.main, dir / "autorun");
       if (fs::exists(dir / "live"))

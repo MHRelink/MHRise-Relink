@@ -204,6 +204,12 @@ if(MHRISE_LUA_DEBUG)
   target_sources(loader_core PRIVATE src/loader/tdb_lua.cpp src/loader/lua_mod_hooks.cpp src/loader/live_read.cpp src/loader/rise_touch.cpp src/loader/rise_hud_layout.cpp src/loader/rise_menu_pointer.cpp
     src/loader/application_lua.cpp src/loader/quest_loader.cpp src/loader/lua_frame_gc.cpp src/loader/lua_values.cpp src/loader/mod_ui.cpp src/loader/lua_data.cpp
     src/loader/lua_native_hooks.cpp src/loader/lua_explorer.cpp src/loader/native_hook.cpp src/loader/native_hook.S)
+  file(GLOB sound_sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/../modules/action_sound_fx/native/*.cpp")
+  if(sound_sources)
+    target_compile_definitions(loader_core PUBLIC RISE_ACTION_SOUND_FX)
+    target_sources(loader_core PRIVATE ${sound_sources})
+    target_link_libraries(loader_core PUBLIC aaudio mediandk z)
+  endif()
   target_link_libraries(loader_core PUBLIC rise_lua rise_imgui_ui nlohmann_json::nlohmann_json log jnigraphics)  # (jnigraphics: d2d images)
 endif()
 

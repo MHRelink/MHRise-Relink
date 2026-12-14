@@ -17,6 +17,9 @@
 #include <sys/uio.h>
 #include <unistd.h>
 #include <vector>
+#if __has_include("lua_boolean_args/boolean.h")
+#include "lua_boolean_args/boolean.h"
+#endif
 
 namespace rise {
 namespace {
@@ -250,6 +253,11 @@ void write_scalar(lua_State *L, int arg, ValueKind kind,
     throw std::runtime_error("Expected a compatible managed value");
   }
 }
+#if __has_include("lua_field_rounding/field.inl")
+#include "lua_field_rounding/field.inl"
+#else
+constexpr auto write_field_scalar = write_scalar;
+#endif
 void read_scalar(lua_State *L, ValueKind kind, Bytes bytes) {
   switch (kind) {
   case ValueKind::Mat4: {
@@ -531,6 +539,12 @@ uintptr_t method_argument(lua_State *L, ReadFrame &f, int index,
     return materialize ? managed_string(L, f, index) : 0;
   if (kind == ValueKind::Reference || kind == ValueKind::String)
     throw std::runtime_error("Expected a managed object or nil");
+#if __has_include("lua_boolean_args/boolean.h")
+  if (kind == ValueKind::Bool && lua_isinteger(L, index)) {
+    mod_lua::boolean_argument(L, index, materialize);
+    if (!materialize) return 0;
+  }
+#endif
   if (materialize)
     return box_scalar(L, f, index, expected);
   alignas(16) uint8_t scratch[16 * sizeof(float)]{};
@@ -769,7 +783,7 @@ int get_field(lua_State *L, ReadFrame &f, Object obj, std::string_view name,
       else if (kind == ValueKind::Reference || kind == ValueKind::String)
         store_reference(L, f, field.type, bytes, write_arg);
       else
-        write_scalar(L, write_arg, kind, bytes);
+        write_field_scalar(L, write_arg, kind, bytes);
       return 0;
     }
     if (kind == ValueKind::Reference || kind == ValueKind::String)
@@ -830,6 +844,9 @@ int array_access(lua_State *L, ReadFrame &f, Object o, std::string_view name,
       L, f, f.db.lookup_method(base, "SetValue(System.Object,System.Int32)"),
       o.address, value);
 }
+#if __has_include("lua_array_length/length.inl")
+#include "lua_array_length/length.inl"
+#endif
 bool array_method(std::string_view name) {
   return name == "get_size" || name == "get_Count" || name == "get_Length" ||
          name == "get_elements" || name == "get_element" ||
@@ -882,6 +899,9 @@ int node_by_id(lua_State *L) {
   }
   return 1;
 }
+#if __has_include("lua_overloads/resolve.inl")
+#include "lua_overloads/resolve.inl"
+#endif
 int invoke(lua_State *L) {
   auto &f = frame(L);
   auto obj = object(L, 1);
@@ -942,8 +962,12 @@ int invoke(lua_State *L) {
       return get_field(L, f, obj, luaL_checkstring(L, arg));
     if (name == "set_field")
       return get_field(L, f, obj, luaL_checkstring(L, arg), arg + 1);
+#if __has_include("lua_overloads/resolve.inl")
+    auto method = resolve_call(L, f, obj.type, name, arg);
+#else
     auto method = f.db.lookup_method(obj.type, std::string(name),
                                      lua_gettop(L) - arg + 1);
+#endif
     if (method)
       return managed_call(L, f, method, obj.address, arg);
     // PC scripts also access an existing instance field as
@@ -1277,7 +1301,7 @@ int access_value_field(lua_State *L, Tdb &t, uint32_t id, std::span<uint8_t> byt
   auto data = bytes.subspan(field.offset);
   auto kind = value_kind(t, field.type);
   if (write) {
-    write_scalar(L, 4, kind, data);
+    write_field_scalar(L, 4, kind, data);
     return 0;
   }
   read_scalar(L, kind, data);
@@ -1402,7 +1426,7 @@ static int static_field(lua_State *L, ReadFrame &f, const Tdb::Field &field, uin
     else if (kind == ValueKind::Reference || kind == ValueKind::String)
       store_reference(L, f, field.type, bytes, 3);
     else
-      write_scalar(L, 3, kind, bytes);
+      write_field_scalar(L, 3, kind, bytes);
     return 0;
   }
   if (kind == ValueKind::Reference || kind == ValueKind::String)
@@ -1628,6 +1652,11 @@ void open_live_read(lua_State *L, ReadFrame &f) {
   lua_pushlightuserdata(L,&f);
   lua_pushcclosure(L,managed_pairs,1);
   lua_setfield(L,-2,"__pairs");
+#if __has_include("lua_array_length/length.inl")
+  lua_pushlightuserdata(L, &f);
+  lua_pushcclosure(L, managed_array_length, 1);
+  lua_setfield(L, -2, "__len");
+#endif
   lua_pushlightuserdata(L, &f);
   lua_pushcclosure(
       L,

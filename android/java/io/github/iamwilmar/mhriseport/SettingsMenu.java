@@ -2058,6 +2058,7 @@ final class SettingsMenu implements RiseOptionalModules.Menu {
                 dialog.dismiss();
                 activity.showModUi();
             });
+            cfg.optional().luaSettings(this, activity);
             if (folder != null) {
                 int[] keys = ModUi.hotkey(ini);
                 action(tr("MOD UI controller hotkey: ", "MOD 界面手柄快捷键：") + hotkeyName(keys),

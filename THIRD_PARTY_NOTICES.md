@@ -15,6 +15,7 @@ This project is licensed under GPL-3.0-or-later. It uses or includes the followi
 | [Boost](https://www.boost.org/) (headers) | Used by Eden's shader recompiler | BSL-1.0 |
 | Android NDK `native_app_glue` | NativeActivity glue | Apache-2.0 |
 | [yun-wulian/mhrise-recomp](https://github.com/yun-wulian/mhrise-recomp) | The Lua runtime for mods, PC mod import, the Chinese menus and the NVN/Vulkan resource fixes (merged with its commit history) | GPL-3.0-or-later |
+| [klark231/mhrise-recomp v1.0.138](https://github.com/klark231/mhrise-recomp/tree/af4562c68617b33df5696f84c00e455ed0bd3217) | Android Action Sound FX, voice packs, Lua paths, overloads, shared hooks and ImGui styles adapted from Klark231. Field rounding, Boolean arguments, array lengths and manual reload adapted from yun-wulian's contributions (`128dadb`, `cf8cc73`). Split into optional modules with additional validation and lifecycle changes on December 14, 2026. | GPL-3.0-or-later |
 | DSH source archive (mhrise-recomp-DSH-源码.zip, supplied by the user) | Touch gesture behavior, custom action bars and action wheels adapted into the Android controls; its left-stick edge-running implementation is not included | GPL-3.0 (the supplied archive's LICENSE) |
 | [Lua](https://www.lua.org/license.html) 5.4.9 | Script runtime for mods | MIT |
 | [Dear ImGui](https://github.com/ocornut/imgui) | MOD UI and HUD | MIT |

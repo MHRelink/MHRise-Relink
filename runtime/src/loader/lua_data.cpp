@@ -9,6 +9,9 @@
 #include <regex>
 #include <set>
 #include <unistd.h>
+#if __has_include("lua_relative_paths/game_file.h")
+#include "lua_relative_paths/game_file.h"
+#endif
 
 namespace {
 using Json = nlohmann::json;
@@ -127,6 +130,9 @@ void write_file(const fs::path &path, const std::string &contents) {
     throw std::runtime_error("Cannot store mod data");
   }
 }
+#if __has_include("lua_relative_paths/game_file.h")
+using lua_relative_paths::game_file;
+#else
 // Scripts written for PC open files by paths relative to the game's folder, where REFramework runs
 // ("reframework/data/x.json"). Here that's the folder reframework sits in. A read looks in the mods' reframework
 // folders too, and a write makes the folders it needs, so a mod never fails over one that isn't there yet.
@@ -180,6 +186,7 @@ int game_file(lua_State *L) {
   lua_call(L, lua_gettop(L) - 1, LUA_MULTRET);
   return lua_gettop(L);
 }
+#endif
 int process(lua_State *L) {
   auto op = static_cast<Op>(lua_tointeger(L, lua_upvalueindex(1)));
   int top = lua_gettop(L);

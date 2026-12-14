@@ -26,7 +26,7 @@ public final class RiseItemBarTouch extends RiseOptionalModules.Module {
     private final RiseButtonPulse useItem = new RiseButtonPulse();
     private int mode = HOLD_L;
     private SharedPreferences prefs;
-    private boolean tapUse = true, dpad, swiping, sending;
+    private boolean tapUse = true, dpad, sending;
     private long mask, readyAt, nextStepAt;
     private TouchPad pad;
     private File gameFolder;
@@ -87,8 +87,11 @@ public final class RiseItemBarTouch extends RiseOptionalModules.Module {
         float threshold = Math.max(18 * density, owner.getHeight() * 0.028f);
         if (!gesture.down(id, x, y, threshold)) return false;
         pad = owner;
-        swiping = sending = false;
-        pending.clear();
+        if (!sending && pending.isEmpty()) {
+            dpad = mode == DPAD;
+            readyAt = now + (dpad ? 0 : OPEN_DELAY_MS);
+            if (!dpad) setButtons(Controls.L);
+        }
         return true;
     }
 
@@ -96,12 +99,6 @@ public final class RiseItemBarTouch extends RiseOptionalModules.Module {
         if (!gesture.owns(id)) return;
         int steps = gesture.move(id, x, y);
         if (steps == 0) return;
-        if (!swiping) {
-            swiping = true;
-            dpad = mode == DPAD;
-            readyAt = now + (dpad ? 0 : OPEN_DELAY_MS);
-            if (!dpad) setButtons(Controls.L);
-        }
         long button = dpad ? (steps < 0 ? Controls.LEFT : Controls.RIGHT)
                 : (steps < 0 ? Controls.Y : Controls.A);
         if (!pending.isEmpty() && pending.peekLast() != button) pending.clear();
@@ -132,7 +129,7 @@ public final class RiseItemBarTouch extends RiseOptionalModules.Module {
         if (pad != null) { pad.removeCallbacks(select); pad.removeCallbacks(finish); }
         pending.clear();
         useItem.cancel();
-        swiping = sending = false;
+        sending = false;
         readyAt = nextStepAt = 0;
         if (mask != 0) { mask = 0; refresh(); }
     }

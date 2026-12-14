@@ -8,6 +8,7 @@
 #include <string_view>
 #include <tuple>
 #include <unordered_map>
+#include <vector>
 
 namespace rise {
 using Bytes = std::span<const uint8_t>;
@@ -173,7 +174,8 @@ struct Tdb {
             read<uint16_t>(impl(row), 24)};
   }
   uint32_t lookup_method(uint32_t type, std::string name,
-                         int arity = -1) const {
+                         int arity = -1, std::vector<uint32_t> *overloads = nullptr) const {
+    if (overloads) overloads->clear();
     name.erase(std::remove_if(name.begin(), name.end(),
                               [](char c) { return c == ' ' || c == '\t'; }),
                name.end());
@@ -215,11 +217,18 @@ struct Tdb {
           found = k;
           break;
         }
-        if (found)
-          throw std::runtime_error("Ambiguous overload: " + name);
+        if (found) {
+          if (!overloads || open != name.npos)
+            throw std::runtime_error("Ambiguous overload: " + name);
+          if (overloads->empty()) overloads->push_back(found);
+          overloads->push_back(k);
+          continue;
+        }
         found = k;
       }
     }
+    // A choice based on this call's Lua values cannot be cached by name and arity.
+    if (overloads && !overloads->empty()) return 0;
     resolved_methods.emplace(std::move(key), found);
     return found;
   }

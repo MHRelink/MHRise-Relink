@@ -33,6 +33,9 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#if __has_include("imgui_style_vars/imgui_style_vars.h")
+#include "imgui_style_vars/imgui_style_vars.h"
+#endif
 
 namespace {
 thread_local bool drawing = false;
@@ -401,11 +404,15 @@ int widget(lua_State *L) {
     close_scope();
     return 0;
   case PushStyle: {
-    int var = luaL_checkinteger(L, 1);
+    const lua_Integer var = luaL_checkinteger(L, 1);
     if (var < 0 || var >= ImGuiStyleVar_COUNT)
       return luaL_argerror(L, 1, "unknown style variable");
+#if __has_include("imgui_style_vars/imgui_style_vars.h")
+    mod_lua::push_style_var(L, var, vec2);
+#else
     if (ImGui::GetStyleVarInfo(var)->Count == 2) ImGui::PushStyleVar(var, vec2(L, 2));
     else ImGui::PushStyleVar(var, float(luaL_checknumber(L, 2)));
+#endif
     scopes.push_back(Scope::Style);
     return 0;
   }

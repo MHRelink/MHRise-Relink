@@ -97,7 +97,9 @@ out-*/
 
 # Local tests, fixtures and diagnostic scripts are not distributed.
 tests/
+/modules/*/check/
 /tools/*_test.*
+/tools/check_lua_reflection.py
 /tools/audio_cola_prueba.cpp
 /tools/check_mod_font.cpp
 /tools/*.lua
