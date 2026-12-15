@@ -661,11 +661,13 @@ void show(nvn::Window& w, nvn::ResourceRef<nvn::Texture> source) {
     fsr::release_if_resized(picture_rect(w.extent).extent);
     hud::real_frame(std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count());
-    // LSFG 2x encendido: antes del real, el frame intermedio (lsfg/framegen.cpp).
-    uint32_t generated_id = 0;
-    const int64_t generated_ns = lsfg::present_generated(w, source, &generated_id);
+    // Enqueue generated frames first; the real frame is scheduled after the last one (lsfg/framegen.cpp).
+    const int64_t lead_ns = NVN_FLAG("lsfg") && c->display_timing
+                                ? g_lsfg_pacer.margin_ns(c->device, w.swapchain)
+                                : 0;
+    const lsfg::GeneratedFrame generated = lsfg::present_generated(w, source, lead_ns);
     if (w.rebuild) return;
-    if (generated_ns) g_lsfg_pacer.queued_generated(generated_id, generated_ns);
+    if (generated.present_id) g_lsfg_pacer.queued_generated(generated.present_id, generated.queued_ns);
     PresentSlot& slot = g_presenter.slots[g_presenter.next];
     g_presenter.next = (g_presenter.next + 1) % kPresentSlots;
 
@@ -758,17 +760,16 @@ void show(nvn::Window& w, nvn::ResourceRef<nvn::Texture> source) {
 
     // Con un generado delante, el real no antes de un refresco después: con los dos listos en el mismo refresco,
     // el compositor de Android se queda con el más nuevo y tira el otro (en pantalla seguían saliendo 30).
-    // <datos>/lsfg_margen (ms) añade margen en vivo por si el generado aún no está en pantalla a esa hora.
+    // The generated-frame lead already includes <data>/lsfg_margen; place the real one refresh after the last generated.
     VkPresentTimeGOOGLE when{};
-    if (generated_ns && c->display_timing) {
-        when.presentID = generated_id + 1;  // par: el real detrás del generado generated_id
-        when.desiredPresentTime =
-            static_cast<uint64_t>(generated_ns + lsfg::spacing_ns() + g_lsfg_pacer.margin_ns(c->device, w.swapchain));
+    if (generated.present_id && c->display_timing) {
+        when.presentID = generated.present_id + 1;  // par: el real detrás del último generado
+        when.desiredPresentTime = static_cast<uint64_t>(generated.desired_ns + lsfg::spacing_ns());
     }
     {
         PresentTimer queue_timer(g_present_stats.queue_ns);
         std::lock_guard queue_lock(vk_queue_mutex());
-        r = w.queue_image(image, generated_ns ? &when : nullptr);
+        r = w.queue_image(image, generated.present_id ? &when : nullptr);
     }
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
         NVN_LOG("vkQueuePresentKHR: %s\n", vk_result_name(r));

@@ -1,22 +1,9 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// LSFG 2x en el presentador: nuestra versión de frame_gen.cpp y frame_gen_pacer.cpp de Eden (la copia del frame
-// a un anillo de 2 entradas, el calentamiento, el apagado por carga con reintentos 5/15/30/60 s).
-//
-// Por frame real N, con LSFG encendido y listo (todo en el hilo que presenta, bajo vk_queue_mutex()):
-//   1. un envío propio: copia exacta de la textura de la ventana a input(N), las pasadas compartidas de N y,
-//      con la historia ya llena, las de generación: G(N-1, N) en la imagen de salida de la cadena (1280x720);
-//   2. si hay G: blit de la salida a una imagen del swapchain y vkQueuePresentKHR;
-//   3. window.cpp presenta N como siempre (blit de la textura del juego), justo después, sin dormir.
-// FIFO pone uno por vsync: G y luego N, dos por cada 33,3 ms. El ritmo del juego no cambia (una llamada a
-// nvn::present por frame real), así que su lógica sigue a 30.
-//
-// Interruptores (flags.h): <datos>/lsfg enciende;
-// <datos>/lsfg_flow_50 / lsfg_flow_100 el flujo óptico a la mitad / entero (por defecto un cuarto: Quality en la pantalla
-// del driver); <datos>/lsfg_fp32 fuerza
-// los shaders FP32 (se mira al compilar, una vez por sesión).
-
+// Frame generation runs on the presenter thread. Generated images share one presentation timeline; window.cpp queues the
+// real image after the last successfully queued generated image, without changing the game's frame cadence.
+// <datos>/lsfg_flow_50 / lsfg_flow_100 select half/full optical flow (quarter by default); <datos>/lsfg_fp32 forces FP32.
 #include "nnsdk/nvn/lsfg/framegen.h"
 
 #include <pthread.h>
@@ -99,21 +86,22 @@ public:
         wanted_frames_ = 0;
         few_images_logged_ = false;
     }
-    void present(Window& w, ResourceRef<Texture> source);
+    void present(Window& w, ResourceRef<Texture> source, int64_t lead_ns);
     uint64_t generated() const { return total_generated_; }  // desde el arranque (las estadísticas se reinician)
     // Lo que le cuesta a la GPU un frame generado (media móvil, ns) mientras LSFG está encendido; 0 apagado.
     int64_t reserved_ns() const {
         return enabled_ ? std::max<int64_t>(cost_ns_.load(std::memory_order_relaxed), 6000000) * (multiplier_ - 1) : 0;
     }
     int64_t spacing_ns() const { return spacing_ns_; }
-    int64_t last_present_ns() const { return last_present_ns_; }
+    int64_t last_queued_ns() const { return last_queued_ns_; }
+    int64_t last_desired_ns() const { return last_desired_ns_; }
     uint32_t last_id() const { return last_id_; }
 
 private:
     uint32_t last_id_ = 0;
     std::atomic<int64_t> cost_ns_{0};
     uint64_t total_generated_ = 0;
-    int64_t last_present_ns_ = 0;
+    int64_t last_queued_ns_ = 0, last_desired_ns_ = 0;
     void disable(const std::string& why);
     bool setup();
     void collect(int index);
@@ -128,7 +116,7 @@ private:
     bool record_blit(hud::Uploads& uploads, VkCommandBuffer blit, const Window& w, VkImage image);
     bool wait_generations(uint64_t timeout_ns);
     int64_t refresh_ns(const Window& w);
-    void present_extras(Window& w, Slot& s, uint64_t n, int m, int64_t first_ns);
+    void present_extras(Window& w, Slot& s, uint64_t n, int m, int64_t first_desired_ns);
     int multiplier_ = 2, wanted_ = 2, wanted_frames_ = 0;  // pictures per real frame, the real one included
     float chain_time_ = 0.5f;
     int64_t spacing_ns_ = 16666667, refresh_ns_ = 0;
@@ -569,11 +557,15 @@ bool FrameGen::record_blit(hud::Uploads& uploads, VkCommandBuffer blit, const Wi
     return true;
 }
 
-void FrameGen::present(Window& w, ResourceRef<Texture> source) {
+void FrameGen::present(Window& w, ResourceRef<Texture> source, int64_t lead_ns) {
     const bool on = NVN_FLAG("lsfg");
     const Clock::time_point now = Clock::now();
+    // Adaptive pacing must not count the previous generator's waits as game time.
+    struct LastPresent {
+        Clock::time_point& value;
+        ~LastPresent() { value = Clock::now(); }
+    } last_present{last_};
     const double dt = last_ == Clock::time_point{} ? 0.0 : ms_between(last_, now);
-    last_ = now;
     if (state_ == State::Failed || (!on && !enabled_ && !chain_ && !retired_)) return;  // apagado: casi gratis
     VkContext* c = vk();
     if (!c || !w.swapchain) return;
@@ -763,8 +755,9 @@ void FrameGen::present(Window& w, ResourceRef<Texture> source) {
     if (!generate) return;
 
     // presentID impar (2k+1): window.cpp pregunta luego cuándo salió en pantalla (VK_GOOGLE_display_timing).
-    VkPresentTimeGOOGLE when{static_cast<uint32_t>(2 * total_generated_ + 1), 0};
     const int64_t queued_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
+    const int64_t desired_ns = queued_ns + std::max<int64_t>(lead_ns, 0);
+    VkPresentTimeGOOGLE when{static_cast<uint32_t>(2 * total_generated_ + 1), static_cast<uint64_t>(desired_ns)};
     VkResult r = w.queue_image(image, &when);
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_SURFACE_LOST_KHR) return;
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR)
@@ -773,10 +766,11 @@ void FrameGen::present(Window& w, ResourceRef<Texture> source) {
     hud::generated_frame();
     last_id_ = when.presentID;
     total_generated_++;
-    last_present_ns_ = queued_ns;
+    last_queued_ns_ = queued_ns;
+    last_desired_ns_ = desired_ns;
     if (!announced_) NVN_LOG("lsfg: generando: un frame intermedio entre cada par de frames reales\n");
     announced_ = true;
-    if (m > 2) present_extras(w, s, n, m, queued_ns);
+    if (m > 2) present_extras(w, s, n, m, desired_ns);
 }
 
 // Every submit still reading the generator (the GPU has to be done before LSFG's constants change)
@@ -813,7 +807,7 @@ int64_t FrameGen::refresh_ns(const Window& w) {
 // passes) are kept, so each is only the last part of the generation, its blit and its present, spaced spacing_ns_
 // apart. One that can't get a swapchain image (or, with LSFG, waits too long for the one before) ends the run; the
 // real frame follows as always.
-void FrameGen::present_extras(Window& w, Slot& s, uint64_t n, int m, int64_t first_ns) {
+void FrameGen::present_extras(Window& w, Slot& s, uint64_t n, int m, int64_t first_desired_ns) {
     VkContext* c = vk();
     const bool lsfg = chain_->name()[0] == 'L';
     for (int k = 2; k < m && k - 2 < kMaxExtra; k++) {
@@ -862,8 +856,11 @@ void FrameGen::present_extras(Window& w, Slot& s, uint64_t n, int m, int64_t fir
         if (VkResult q = vkQueueSubmit(c->queue, 2, si, e.done); q != VK_SUCCESS)
             return disable(std::string("vkQueueSubmit: ") + vk_result_name(q));
         e.pending = true;
+        const int64_t queued_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                      Clock::now().time_since_epoch()).count();
+        const int64_t desired_ns = first_desired_ns + (k - 1) * spacing_ns_;
         VkPresentTimeGOOGLE when{static_cast<uint32_t>(2 * total_generated_ + 1),
-                                 static_cast<uint64_t>(first_ns + (k - 1) * spacing_ns_)};
+                                 static_cast<uint64_t>(desired_ns)};
         r = w.queue_image(image, &when);
         if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_SURFACE_LOST_KHR) return;
         if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR)
@@ -872,7 +869,8 @@ void FrameGen::present_extras(Window& w, Slot& s, uint64_t n, int m, int64_t fir
         hud::generated_frame();
         last_id_ = when.presentID;
         total_generated_++;
-        last_present_ns_ = first_ns + (k - 1) * spacing_ns_;  // (the real one goes spacing_ns_ after this)
+        last_queued_ns_ = queued_ns;
+        last_desired_ns_ = desired_ns;  // (the real one goes spacing_ns_ after this)
     }
 }
 
@@ -885,12 +883,11 @@ int64_t reserved_ns() { return g_framegen.reserved_ns(); }
 
 int64_t spacing_ns() { return g_framegen.spacing_ns(); }
 
-int64_t present_generated(Window& w, ResourceRef<Texture> t, uint32_t* id) {
+GeneratedFrame present_generated(Window& w, ResourceRef<Texture> t, int64_t lead_ns) {
     const uint64_t before = g_framegen.generated();
-    g_framegen.present(w, t);
-    if (g_framegen.generated() == before) return 0;
-    if (id) *id = g_framegen.last_id();
-    return g_framegen.last_present_ns();
+    g_framegen.present(w, t, lead_ns);
+    if (g_framegen.generated() == before) return {};
+    return {g_framegen.last_id(), g_framegen.last_queued_ns(), g_framegen.last_desired_ns()};
 }
 
 }  // namespace nvn::lsfg

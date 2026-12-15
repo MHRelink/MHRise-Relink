@@ -9,7 +9,7 @@ replace existing I2F black-line fixes, or attempt the deferred moving-scene flic
 | --- | --- | --- |
 | Custom touch-button icon | Controls.isCustomIcon, SettingsMenu, TouchPad | Replaces an existing on-screen game button's default drawing with a user image; original proportions and alpha silhouette are kept without clipping to preset shapes. Existing layout image import/export is reused. |
 | Preset and combo names | LayoutFiles.java, Controls.java, SettingsMenu.java | Saved presets 1–20 can be renamed; replacing a preset retains its name. Combo names reuse the existing per-bar labels, appear in menu/wheel selectors and survive layout export/import. Combo appearance opens the existing image picker and preserves the image proportions and touch silhouette. Empty names restore numbered defaults. |
-| Four wirebug shortcuts | modules/wirebug_mode, TouchPad.java | One optional module owns A/X/B/X+A touch shortcuts and the shared wirebug icon. A, X and X+A follow the game's current weapon, draw state, operation type and shoulder swap; B retains its existing ZL+B wirefall binding. Removing the directory hides all four controls and editor entries, disables their output and stops the mode probe, while ordinary inputs and other modules remain available. The new slot is appended to preserve all previous control IDs and saved layouts. |
+| Four wirebug shortcuts | modules/wirebug_mode, TouchPad.java | One optional module owns A/X/B/X+A touch shortcuts and the shared wirebug icon. A, X and X+A follow the game's current weapon, draw state, operation type and shoulder swap; B is shown in the game's Fly/Down wirefall state and keeps its original ZL+B binding. Hiding B affects only its touch control and cancels an active touch/latch; saved bindings and game input are unchanged. Removing the directory hides all four controls and editor entries, disables their output and stops the mode probe, while ordinary inputs and other modules remain available. The new slot is appended to preserve all previous control IDs and saved layouts. |
 | Auto ZR | android/java/io/github/iamwilmar/mhriseport/RiseAutoZr.java | One-third touch-stick travel, sheathed weapon, gameplay input enabled; native ZR with hysteresis. Action buttons suspend it. |
 | Auto ZR switch | RiseAutoZrSwitch.java | Separate on-screen control and settings switch; saved in controls preferences and layout exports. |
 | Custom action bars | modules/action_bars, Controls.java, SettingsMenu.java | Each of the existing 20 layouts contains one base bar and 20 custom bars, with independent names (up to 24 UTF-16 units), button positions, styles, combos and wheel mappings. Names follow preferences, layout exports and village/quest snapshots. Removing the module restores 14 visible bars while retaining all 21 stored slots and their names; controller binding selectors stay global. |
@@ -141,16 +141,6 @@ controller bindings, switches and images. Layout ZIPs include module settings an
 `modules/auto_run` owns one run switch and follows the game's selected R/ZR run key. It retains
 the original two button layout slots and legacy preferences for removal fallback; deleting the
 module restores the old Auto ZR path without changing other modules.
-
-`modules/bow_stick_x` independently recognizes the equipped bow and holds the game's selected
-charge key only with the weapon drawn while the touch left stick moves beyond its configured deadzone. It reads the
-same operation-type decision and shooting shoulder getter as BowReadyShot: X for portable
-controls, otherwise R or ZR according to the game's shoulder swap. Centering, menus, the
-item wheel, sheathing and manual actions release its output. Manual Y pauses charging beyond key-up
-until confirmed sheathing or stick/input release; transient HUD resets preserve that pause.
-Sheathed movement can run using the existing auto-run switch and mode. Any stick-assist output suspends both
-automatic run paths without changing their switches. Removing the directory removes its
-weapon/control-mode probe and charge action without changing other modules or saved layouts.
 
 `modules/combo_branches_only` provides a standalone combo button switch, disabled by default.
 Disabling it hides the buttons in play and layout editing, including their Add/Delete/Copy/appearance

@@ -210,6 +210,46 @@ inline bool copy16(uint8_t* dst, const uint8_t* src) {
     std::memcpy(dst + 8, &b, 8);
     return (a | b) == 0;
 }
+
+// En el mismo GOB, cada sector de una fila par va seguido por el de la impar.
+template <bool kPair>
+void copy_gob_rows(const Swizzle& s, const uint8_t* in, uint8_t* out) {
+    const uint32_t pitch = s.row_bytes;
+    const size_t step = s.block_size;
+    auto sector = [&](uint8_t* d, const uint8_t* p) {
+        std::memcpy(d, p, 16);
+        if constexpr (kPair) std::memcpy(d + pitch, p + 16, 16);
+    };
+    const uint32_t full = pitch / kGobWidth;
+    for (uint32_t g = 0; g < full; ++g, out += kGobWidth) {
+        const uint8_t* gob = in + size_t{g} * step;
+        sector(out, gob);
+        sector(out + 16, gob + 32);
+        sector(out + 32, gob + 256);
+        sector(out + 48, gob + 288);
+    }
+    uint32_t x = full * kGobWidth;
+    for (; pitch - x >= 16; x += 16, out += 16) sector(out, in + s.column(x));
+    if (x < pitch) {
+        const uint8_t* p = in + s.column(x);
+        std::memcpy(out, p, pitch - x);
+        if constexpr (kPair) std::memcpy(out + pitch, p + 16, pitch - x);
+    }
+}
+
+void copy_rows(const Swizzle& s, uint32_t height, const uint8_t* src, uint8_t* dst, size_t first, size_t last) {
+    for (size_t r = first; r < last; ++r) {
+        const uint32_t z = static_cast<uint32_t>(r / height), y = static_cast<uint32_t>(r % height);
+        const uint8_t* in = src + s.row(y, z);
+        uint8_t* out = dst + r * s.row_bytes;
+        if (y % 2 == 0 && y + 1 < height && r + 1 < last) {
+            copy_gob_rows<true>(s, in, out);
+            ++r;
+        } else {
+            copy_gob_rows<false>(s, in, out);
+        }
+    }
+}
 }  // namespace
 
 size_t count_zero_chunks(const uint8_t* p, size_t size) {
@@ -233,11 +273,15 @@ void deswizzle_level(const LevelLayout& level, uint32_t bpb, const uint8_t* src,
 
 void deswizzle_rows(const LevelLayout& level, uint32_t bpb, const uint8_t* src, uint8_t* dst, size_t row_begin,
                     size_t row_end, size_t* zero_chunks) {
+    if (!level.height_blocks) return;
     const Swizzle s(level, bpb);
+    row_end = std::min(row_end, size_t{std::max(level.depth, 1u)} * level.height_blocks);
+    if (!zero_chunks) {
+        copy_rows(s, level.height_blocks, src, dst, row_begin, row_end);
+        return;
+    }
     const uint32_t full = s.row_bytes / kGobWidth;  // GOBs enteros de cada fila
     size_t zeros = 0;
-    if (!level.height_blocks) return;
-    row_end = std::min(row_end, size_t{std::max(level.depth, 1u)} * level.height_blocks);
     for (size_t r = row_begin; r < row_end; r++) {
         const uint32_t z = static_cast<uint32_t>(r / level.height_blocks), y = static_cast<uint32_t>(r % level.height_blocks);
         uint8_t* out = dst + r * s.row_bytes;  // (z * height_blocks + y) filas
@@ -257,7 +301,7 @@ void deswizzle_rows(const LevelLayout& level, uint32_t bpb, const uint8_t* src, 
                 std::memcpy(out, in + s.column(x), n);
         }
     }
-    if (zero_chunks) *zero_chunks += zeros;
+    *zero_chunks += zeros;
 }
 
 void deswizzle_level_v1(const LevelLayout& level, uint32_t bpb, const uint8_t* src, uint8_t* dst) {

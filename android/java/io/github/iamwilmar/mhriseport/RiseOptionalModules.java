@@ -76,6 +76,7 @@ final class RiseOptionalModules {
         File controlImage(Controls.Ctl control) { return null; }
         Bitmap controlIcon(Controls.Ctl control) { return null; }
         boolean rideVisible(int state, boolean editing) { return false; }
+        boolean wirebugBVisible(int state) { return true; }
         long rideButtons(boolean held, int state) { return 0; }
         long controlButtons(Controls.Ctl control, int state, long buttons) { return buttons; }
         boolean wirebugControlsEnabled() { return false; }
@@ -106,7 +107,7 @@ final class RiseOptionalModules {
             "RiseGyroMotionModule", "RiseGameRumbleModule", "RiseSceneLayoutModule", "RiseLoadingControlsModule",
             "RiseWheelIconsModule", "RiseControllerBindingsModule", "RisePerformanceHudModule",
             "RiseBindlessArraysModule", "RiseMesaCacheModule", "RiseBakedDriverModule", "RiseWheelGlowModule",
-            "RiseControlsExportModule", "RiseHudProbeModule", "RisePalamuteRide", "RiseBowStickX", "RiseComboBranchesOnly",
+            "RiseControlsExportModule", "RiseHudProbeModule", "RisePalamuteRide", "RiseComboBranchesOnly",
             "RiseWirebugMode", "RiseWheelCameraSwipe", "RiseHudAdjustmentModule", "RiseLuaReloadModule",
             "RisePowerHudModule", "RiseWheelCombosModule", "RiseQuestTouchA", "RiseThermalHudModule", "RiseRadialTouch", "RiseItemBarTouch"};
     static final Module ACTION_BARS = loadActionBars();
@@ -266,6 +267,10 @@ final class RiseOptionalModules {
     long controlButtons(Controls.Ctl control, int state, long buttons) {
         for (Module m : modules) buttons = m.controlButtons(control, state, buttons);
         return buttons;
+    }
+    boolean wirebugBVisible(int state) {
+        for (Module m : modules) if (!m.wirebugBVisible(state)) return false;
+        return true;
     }
     boolean wirebugControlsEnabled() { for (Module m : modules) if (m.wirebugControlsEnabled()) return true; return false; }
     Bitmap branchIcon(Controls.Ctl owner, int branch) {

@@ -248,7 +248,19 @@ final class TouchPad extends View {
     private void pollGameState() {
         int next = host.gameTouchState();
         boolean controlsWereVisible = cfg.optional().controlsVisible();
-        if (((next ^ gameState) & (RiseGameState.VILLAGE | RiseGameState.CAN_RUN | RiseGameState.WIREBUG_MODIFIERS)) != 0) invalidate();
+        if (((next ^ gameState) & (RiseGameState.VILLAGE | RiseGameState.CAN_RUN | RiseGameState.WIREBUG_MODIFIERS
+                | RiseGameState.WIREBUG_B_VISIBLE | RiseGameState.WIREBUG_B_STATE_KNOWN)) != 0) invalidate();
+        if (cfg.optional().wirebugBVisible(gameState) && !cfg.optional().wirebugBVisible(next)) {
+            latched[Ctl.WIREBUG_B.ordinal()] = false;
+            if (!editing) for (Finger f : fingers) {
+                if (f.id < 0 || f.ctl != Ctl.WIREBUG_B) continue;
+                releaseButtonCamera(f);
+                f.id = -1;
+                f.ctl = null;
+                f.mask = 0;
+                f.gesture.cancel();
+            }
+        }
         if (((next ^ gameState) & (RiseGameState.MENU | RiseGameState.HUNT_HUD | RiseGameState.ITEM_POUCH | RiseGameState.VILLAGE)) != 0) {
             cfg.optional().reset();
             removeCallbacks(wheelExpiry);
@@ -448,6 +460,7 @@ final class TouchPad extends View {
             return false;
         if (c == Ctl.PALAMUTE && !cfg.optional().rideVisible(gameState, editing)) return false;
         if (c.wirebug() && !cfg.optional().wirebugControlsEnabled()) return false;
+        if (!editing && c == Ctl.WIREBUG_B && !cfg.optional().wirebugBVisible(gameState)) return false;
         if (c == Ctl.AUTO_ZR && cfg.optional().autoRunState() >= 0) return false;
         if (c == Ctl.AUTO_RUN_R && cfg.optional().autoRunState() < 0) return false;
         if (c == Ctl.MOD && !modsAvailable) return false;

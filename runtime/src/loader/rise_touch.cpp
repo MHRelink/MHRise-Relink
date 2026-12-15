@@ -34,11 +34,6 @@ constexpr char run_mode_script[] =
 #include "auto_run/run_mode.lua.h"
 ;
 #endif
-#if __has_include("bow_stick_x/bow_state.lua.h")
-constexpr char bow_state_script[] =
-#include "bow_stick_x/bow_state.lua.h"
-;
-#endif
 #if __has_include("wirebug_mode/wirebug_mode.h")
 constexpr char wirebug_mode_script[] =
 #include "rise_wirebug_mode.lua.h"
@@ -50,7 +45,6 @@ struct Runtime {
     int state = LUA_NOREF;
     int radial_geometry = LUA_NOREF;
     int run_mode = LUA_NOREF;
-    int bow_state = LUA_NOREF;
     int wirebug_mode = LUA_NOREF;
     std::string last_error;
     Runtime(const Module &main, rise::Tdb &db, uintptr_t context, uintptr_t manager, uintptr_t base)
@@ -65,9 +59,6 @@ struct Runtime {
         radial_geometry = load(radial_script);
 #if __has_include("auto_run/run_mode.lua.h")
         run_mode = load(run_mode_script);
-#endif
-#if __has_include("bow_stick_x/bow_state.lua.h")
-        bow_state = load(bow_state_script);
 #endif
 #if __has_include("wirebug_mode/wirebug_mode.h")
         wirebug_mode = load(wirebug_mode_script);
@@ -133,23 +124,17 @@ void update(const Module &main, rise::Tdb &db, uintptr_t context, uintptr_t mana
                 lua_pop(L, 1);
             }
         }
-        if ((result & HuntHud) && !(result & (Menu | ItemPouch | Loading)) && r.bow_state != LUA_NOREF) {
-            lua_rawgeti(L, LUA_REGISTRYINDEX, r.bow_state);
-            if (lua_pcall(L, 0, 1, 0)) r.error();
-            else {
-                const auto bow = lua_tointeger(L, -1);
-                if (bow == (Bow | BowChargeR) || bow == (Bow | BowChargeX) || bow == (Bow | BowChargeZr))
-                    result |= unsigned(bow);
-                lua_pop(L, 1);
-            }
-        }
         if (wirebug_state_active(result) && r.wirebug_mode != LUA_NOREF) {
             lua_rawgeti(L, LUA_REGISTRYINDEX, r.wirebug_mode);
             if (lua_pcall(L, 0, 1, 0)) r.error();
             else {
                 const auto mode = lua_isinteger(L, -1) ? lua_tointeger(L, -1) : 0;
-                if (mode == WirebugL || mode == WirebugZl || mode == WirebugR || mode == WirebugZr)
-                    result |= unsigned(mode);
+                constexpr unsigned shoulders = WirebugL | WirebugZl | WirebugR | WirebugZr;
+                constexpr unsigned allowed = shoulders | WirebugBVisible | WirebugBStateKnown;
+                const auto selected = unsigned(mode) & shoulders;
+                const bool one_shoulder = selected == 0 || selected == WirebugL || selected == WirebugZl
+                        || selected == WirebugR || selected == WirebugZr;
+                if (mode >= 0 && one_shoulder && (unsigned(mode) & ~allowed) == 0) result |= unsigned(mode);
                 lua_pop(L, 1);
             }
         }

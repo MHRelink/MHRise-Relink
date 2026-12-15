@@ -39,7 +39,7 @@ if ([IO.Path]::GetFullPath($properties.storeFile) -ne [IO.Path]::GetFullPath($ke
 
 $buildRoot = [IO.Path]::GetFullPath((Join-Path $root 'build'))
 $buildStamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-$apkName = 'MHRise-Relink-v1.2.7-signed-' + $buildStamp + '.apk'
+$apkName = 'MHRise-Relink-v1.2.8-signed-' + $buildStamp + '.apk'
 $apkPath = [IO.Path]::GetFullPath((Join-Path $buildRoot $apkName))
 $stagePath = [IO.Path]::GetFullPath((Join-Path $buildRoot ('apk-stage-' + $buildStamp)))
 if (-not $apkPath.StartsWith($buildRoot + [IO.Path]::DirectorySeparatorChar,

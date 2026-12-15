@@ -2,9 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #pragma once
-// Generación de frames LSFG 2x (Lossless Scaling, con la DLL del jugador) en el presentador. El juego sigue
-// presentando 30 frames reales por segundo; entre cada par se presenta uno generado y la pantalla de 60 Hz
-// muestra 60. Apagado por defecto: <datos>/lsfg lo enciende en vivo y quitarlo lo apaga.
+// Frame generation runs on the presentation thread; adaptive targets may queue extra generated frames before each real one.
+// Apagado por defecto: <datos>/lsfg lo enciende en vivo y quitarlo lo apaga.
 
 #include <cstdint>
 
@@ -17,6 +16,12 @@ template<class T> class ResourceRef;
 struct Window;
 
 namespace lsfg {
+
+struct GeneratedFrame {
+    uint32_t present_id = 0;
+    int64_t queued_ns = 0;
+    int64_t desired_ns = 0;
+};
 
 // Reserve for generated pictures only when requested; otherwise three images for real frames.
 uint32_t swapchain_images(const VkSurfaceCapabilitiesKHR& caps, bool reserve);
@@ -32,9 +37,8 @@ int64_t reserved_ns();
 // How far apart the pictures of one real frame go on screen (a refresh, or more with a target below the refresh rate):
 // window.cpp presents the real frame this long after the last generated one.
 int64_t spacing_ns();
-// Devuelve cuándo presentó el generado (steady_clock en ns, CLOCK_MONOTONIC), o 0 si no hubo; en *id, su presentID
-// de VK_GOOGLE_display_timing (impar).
-int64_t present_generated(Window& w, ResourceRef<Texture> t, uint32_t* id = nullptr);
+// Presenta frames generados con el retardo indicado y devuelve el último que se encoló y su objetivo temporal.
+GeneratedFrame present_generated(Window& w, ResourceRef<Texture> t, int64_t lead_ns);
 
 }  // namespace lsfg
 }  // namespace nvn

@@ -15,4 +15,9 @@ final class RiseWirebugMode extends RiseOptionalModules.Module {
                 : mode == RiseGameState.WIREBUG_ZR ? Controls.ZR : 0;
         return shoulder == 0 ? 0 : (original & ~(Controls.L | Controls.ZL | Controls.R | Controls.ZR)) | shoulder;
     }
+
+    @Override boolean wirebugBVisible(int state) {
+        return (state & RiseGameState.WIREBUG_B_STATE_KNOWN) == 0
+                || (state & RiseGameState.WIREBUG_B_VISIBLE) != 0;
+    }
 }

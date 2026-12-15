@@ -537,15 +537,22 @@ public:
     }
     // A validated image level or guest read window may need a larger dedicated chunk.
     Alloc alloc_contiguous(VkDeviceSize size, VkDeviceSize alignment) {
-        for (;; current_++) {
-            if (current_ == chunks_.size() && (failed_ || !grow(size))) return {VK_NULL_HANDLE, 0, nullptr};
+        for (size_t scanned = 0; scanned < chunks_.size(); ++scanned) {
             Chunk& c = chunks_[current_];
             VkDeviceSize offset = (c.used + alignment - 1) / alignment * alignment;
             if (offset + size <= c.size) {
                 c.used = offset + size;
                 return {c.buffer, offset, c.mapped + offset};
             }
+            current_ = (current_ + 1) % chunks_.size();
         }
+        if (failed_ || !grow(size)) return {VK_NULL_HANDLE, 0, nullptr};
+        current_ = chunks_.size() - 1;
+        Chunk& c = chunks_[current_];
+        const VkDeviceSize offset = (c.used + alignment - 1) / alignment * alignment;
+        if (offset + size > c.size) return {VK_NULL_HANDLE, 0, nullptr};
+        c.used = offset + size;
+        return {c.buffer, offset, c.mapped + offset};
     }
     void reset() {
         for (Chunk& c : chunks_) c.used = 0;
@@ -2473,7 +2480,7 @@ private:
     // Called outside the pass. A null buffer on success means the CPU owns the entire range.
     bool gather_overlays(uint64_t address, uint64_t size, VkBuffer* buffer, VkDeviceSize* offset, const uint8_t** host = nullptr);
     uint64_t submit_index_ = 0;  // envíos ejecutados: la caché de vértices revisa una vez por envío
-    std::vector<Texture*> frame_targets_, frame_uploads_;  // para los volcados de depuración
+    std::vector<Texture*> frame_targets_;  // para los volcados de depuración
     void dump(Texture& t, const std::string& name, uint32_t layer = 0, int forced_mip = -1);
     // DEPURACIÓN (<datos>/check_astc): tras subir una ASTC, cada mip (hasta 6) pasa a RGBA8 en la GPU y se cuentan los
     // píxeles exactamente magenta (el color de error de un bloque ASTC inválido): datos mal desentrelazados.
@@ -3465,7 +3472,6 @@ void Executor::retire_texture_locked(Texture& t) {
     astc_waiting_.erase(&t);  // (an encode still away for it is dropped when it's back)
     t.astc_pending.clear();
     std::erase(frame_targets_, &t);
-    std::erase(frame_uploads_, &t);
     std::erase(linear_written_, &t);
     std::erase_if(tex_dumps_, [&](const auto& item) { return item.first == &t; });
     std::erase_if(loading_matches_, [&](const auto& b) { return b.texture == &t; });
@@ -4944,7 +4950,6 @@ void Executor::upload(Texture& t) {
     if (!t.storage || !t.image) return;
     ++texture_events_;
     LoadTimer timer(*this, kLdUpload, t.layout.total_size());
-    if (std::find(frame_uploads_.begin(), frame_uploads_.end(), &t) == frame_uploads_.end()) frame_uploads_.push_back(&t);
     if (!t.uploaded) prof_texture_bytes_ += t.layout.total_size();  // DEPURACIÓN: memoria de texturas subidas
     // Vigilancia (ver watch_candidate), antes de leer la memoria: lo que la CPU escriba desde aquí salta y lo ve la próxima
     // revisión. Empezar a vigilar da todas las páginas por escritas: se sube entera una vez.
@@ -12882,7 +12887,6 @@ void Executor::dump_frame(Texture* presented) {
     if (frame_ == trace_frame_ + 2) fflush(stdout);
     if (log_state_ && frame_ % 30 == 0 && !small_state_.empty()) log_small_state("cada 30 frames");
     frame_targets_.clear();
-    frame_uploads_.clear();
     if (frame_ % 300 == 0)  // los args de frames viejos ya no sirven
         for (auto it = culled_draws_.begin(); it != culled_draws_.end();)
             it = frame_ - it->second.frame > 2 ? culled_draws_.erase(it) : std::next(it);
