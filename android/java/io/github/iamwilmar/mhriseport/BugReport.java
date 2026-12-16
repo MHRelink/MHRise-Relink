@@ -35,17 +35,30 @@ final class BugReport {
 
     // Zips log.txt, the settings and the captured frame on a thread of its own; done gets the line to show the user,
     // on that thread.
+    static boolean shouldIncludeLanDiagnostics(boolean moduleAvailable, boolean enabled) {
+        return moduleAvailable && enabled;
+    }
+
     static void save(File folder, Consumer<String> done) {
-        save(folder, false, done);
+        save(folder, null, false, done);
     }
 
     static void save(File folder, boolean chinese, Consumer<String> done) {
+        save(folder, null, chinese, done);
+    }
+
+    static void save(File folder, File appFiles, boolean chinese, Consumer<String> done) {
+        save(folder, appFiles, false, chinese, done);
+    }
+
+    static void save(File folder, File appFiles, boolean includeLanDiagnostics, boolean chinese, Consumer<String> done) {
         new Thread(() -> {
             File out = new File(ZIP);
             String result;
             try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(out))) {
                 for (String name : new String[] {"log.txt", Ini.NAME, "game_settings.txt", "rutas.txt", "integer_textures.txt"})
                     if (folder != null) add(zip, new File(folder, name), name);
+                addLanDiagnostics(zip, appFiles, includeLanDiagnostics);
                 File[] dumps = new File(DUMPS).listFiles();
                 if (dumps != null)
                     for (File f : dumps)
@@ -57,6 +70,12 @@ final class BugReport {
             }
             done.accept(result);
         }, "Report").start();
+    }
+
+    static void addLanDiagnostics(ZipOutputStream zip, File appFiles, boolean include) throws IOException {
+        if (appFiles == null || !include) return;
+        for (String name : new String[] {"lan-diagnostics.log", "lan-diagnostics.log.1"})
+            add(zip, new File(appFiles, name), name);
     }
 
     private static void add(ZipOutputStream zip, File f, String name) throws IOException {

@@ -142,6 +142,10 @@ final class RisePak {
 
     // Every row of one PAK's index, by path hash.
     static Map<Long, Entry> entries(File pak) throws IOException {
+        return entries(pak, Integer.MAX_VALUE);
+    }
+
+    static Map<Long, Entry> entries(File pak, int maxEntries) throws IOException {
         Map<Long, Entry> result = new LinkedHashMap<>();
         try (DataInputStream in = new DataInputStream(new BufferedInputStream(new FileInputStream(pak)))) {
             byte[] header = new byte[16];
@@ -152,7 +156,7 @@ final class RisePak {
             if (h.getInt() != 4)
                 throw new IOException(pak.getName() + " is an encrypted or newer .pak, which can't be read");
             int count = h.getInt();
-            if (count < 0 || 16L + 48L * count > pak.length())
+            if (count < 0 || count > maxEntries || 16L + 48L * count > pak.length())
                 throw new IOException("Invalid PAK index: " + pak.getName());
             byte[] row = new byte[48];
             for (int i = 0; i < count; i++) {

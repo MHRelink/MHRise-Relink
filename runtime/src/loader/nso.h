@@ -32,6 +32,12 @@ struct Module {
     uint8_t* patch_area = nullptr;
     static constexpr size_t kPatchAreaSize = 1 << 20;
     static constexpr size_t kProbeAreaSize = 64 << 10;  // el final del área: sondas de depuración (probe.cpp)
+#if defined(MHRISE_SPIN_WAIT_MODULE)
+    static constexpr size_t kSpinAreaSize = 256 << 10;  // busy-wait stubs before probe area
+#else
+    static constexpr size_t kSpinAreaSize = 0;
+#endif
+    static_assert(kPatchAreaSize >= kProbeAreaSize + kSpinAreaSize);
     uint32_t seg_off[3] = {}, seg_size[3] = {};
     uint32_t bss_size = 0;
     uint8_t build_id[32] = {};  // the module ID in the NSO header (+0x40)

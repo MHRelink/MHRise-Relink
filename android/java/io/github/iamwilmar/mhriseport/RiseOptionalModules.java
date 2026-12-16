@@ -5,6 +5,8 @@ import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import java.io.File;
 import java.util.ArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 import java.util.function.IntSupplier;
@@ -22,6 +24,7 @@ final class RiseOptionalModules {
         void choice(String title, String help, String[] options, IntSupplier get, IntConsumer set);
         void action(String title, String help, Runnable action);
         default void header(String title) {}
+        default void note(String text) {}
         default void rebuild() {}
         Ini ini();
         Controls controls();
@@ -48,6 +51,7 @@ final class RiseOptionalModules {
         void validateImport(JSONObject json, java.util.Map<String, byte[]> files) throws JSONException, java.io.IOException {}
         void importFiles(java.util.Map<String, byte[]> files) throws java.io.IOException {}
         void reset() {}
+        void restoreDefaults() {}
         boolean radialTouchDown(int id, float x, float y, float[] geometry, long now) { return false; }
         void radialTouchMove(int id, float x, float y) {}
         void radialTouchUp(int id, float x, float y, long now) {}
@@ -76,7 +80,6 @@ final class RiseOptionalModules {
         File controlImage(Controls.Ctl control) { return null; }
         Bitmap controlIcon(Controls.Ctl control) { return null; }
         boolean rideVisible(int state, boolean editing) { return false; }
-        boolean wirebugBVisible(int state) { return true; }
         long rideButtons(boolean held, int state) { return 0; }
         long controlButtons(Controls.Ctl control, int state, long buttons) { return buttons; }
         boolean wirebugControlsEnabled() { return false; }
@@ -98,6 +101,7 @@ final class RiseOptionalModules {
         boolean wheelOpen(int wheel, long now) { return false; }
         long nextWheelExpiry(long now) { return Long.MAX_VALUE; }
         boolean hudAdjustmentAvailable() { return false; }
+        boolean shaderWarmupAvailable() { return false; }
         boolean hudAdjustmentEditing() { return false; }
         void hudAdjustmentEditing(boolean active) {}
         void resetHudLayout(float[][] positions) {}
@@ -109,7 +113,8 @@ final class RiseOptionalModules {
             "RiseBindlessArraysModule", "RiseMesaCacheModule", "RiseBakedDriverModule", "RiseWheelGlowModule",
             "RiseControlsExportModule", "RiseHudProbeModule", "RisePalamuteRide", "RiseComboBranchesOnly",
             "RiseWirebugMode", "RiseWheelCameraSwipe", "RiseHudAdjustmentModule", "RiseLuaReloadModule",
-            "RisePowerHudModule", "RiseWheelCombosModule", "RiseQuestTouchA", "RiseThermalHudModule", "RiseRadialTouch", "RiseItemBarTouch"};
+            "RisePowerHudModule", "RiseWheelCombosModule", "RiseQuestTouchA", "RiseThermalHudModule", "RiseRadialTouch", "RiseItemBarTouch",
+            "RiseLanDiagnosticsModule", "RiseOtherHuntersCompanionsModule", "RiseWidescreenMenuMapModule", "RiseShaderWarmupModule"};
     static final Module ACTION_BARS = loadActionBars();
     static final RiseOptionalModules EMPTY = new RiseOptionalModules();
     private final ArrayList<Module> modules = new ArrayList<>();
@@ -126,6 +131,48 @@ final class RiseOptionalModules {
         }
         return new Module() {};
     }
+    static void shaderPackBuildAction(android.app.Activity activity, File data, DumpScanner.Result game,
+                                      boolean chinese, java.util.function.BiConsumer<String, Runnable> add) {
+        try {
+            Class.forName("io.github.iamwilmar.mhriseport.RiseShaderPackBuilderModule")
+                    .getDeclaredMethod("offer", android.app.Activity.class, File.class, DumpScanner.Result.class,
+                            boolean.class, java.util.function.BiConsumer.class).invoke(null, activity, data, game, chinese, add);
+        } catch (ClassNotFoundException removed) {
+            // A build without the optional generator still imports shader packs as before.
+        } catch (ReflectiveOperationException | LinkageError | RuntimeException error) {
+            System.err.println("[shader pack builder] " + error);
+        }
+    }
+
+    static void shaderPackBeforeLaunch(android.app.Activity activity, File data, DumpScanner.Result game,
+                                       boolean chinese, Runnable launch) {
+        AtomicBoolean launched = new AtomicBoolean();
+        AtomicReference<Throwable> launchFailure = new AtomicReference<>();
+        Runnable launchOnce = () -> {
+            if (!launched.compareAndSet(false, true)) return;
+            try {
+                launch.run();
+            } catch (RuntimeException | Error failure) {
+                launchFailure.set(failure);
+                throw failure;
+            }
+        };
+        try {
+            Class.forName("io.github.iamwilmar.mhriseport.RiseShaderPreparationModule")
+                    .getDeclaredMethod("beforeLaunch", android.app.Activity.class, File.class,
+                            DumpScanner.Result.class, boolean.class, Runnable.class)
+                    .invoke(null, activity, data, game, chinese, launchOnce);
+        } catch (ClassNotFoundException | NoSuchMethodException removed) {
+            launchOnce.run();
+        } catch (ReflectiveOperationException | LinkageError | RuntimeException error) {
+            Throwable failure = launchFailure.get();
+            if (failure instanceof RuntimeException) throw (RuntimeException) failure;
+            if (failure instanceof Error) throw (Error) failure;
+            System.err.println("[shader pack startup] " + error);
+            launchOnce.run();
+        }
+    }
+
     static void prepareLaunch(Context context) {
         for (String name : CLASSES) {
             try {
@@ -164,6 +211,16 @@ final class RiseOptionalModules {
             }
         }
     }
+    static boolean lanDiagnosticsEnabled(Context context) {
+        try {
+            Class.forName("io.github.iamwilmar.mhriseport.RiseLanDiagnosticsModule", false,
+                    RiseOptionalModules.class.getClassLoader());
+            return BugReport.shouldIncludeLanDiagnostics(true, context.getSharedPreferences("controles", Context.MODE_PRIVATE)
+                    .getBoolean("lan_diagnostics_enabled", false));
+        } catch (ReflectiveOperationException | LinkageError | RuntimeException error) {
+            return BugReport.shouldIncludeLanDiagnostics(false, false);
+        }
+    }
     int size() { return modules.size(); }
     void settings(Menu ui, int page) { for (Module m : modules) m.settings(ui, page); }
     void luaSettings(Menu ui, GameActivity activity) { for (Module m : modules) m.luaSettings(ui, activity); }
@@ -184,6 +241,7 @@ final class RiseOptionalModules {
         if (json != null) for (Module m : modules) m.validateImport(json, files);
     }
     void reset() { for (Module m : modules) m.reset(); }
+    void restoreDefaults() { for (Module m : modules) m.restoreDefaults(); }
     boolean radialTouchDown(int id, float x, float y, float[] geometry, long now) {
         for (Module m : modules) if (m.radialTouchDown(id, x, y, geometry, now)) return true;
         return false;
@@ -268,10 +326,6 @@ final class RiseOptionalModules {
         for (Module m : modules) buttons = m.controlButtons(control, state, buttons);
         return buttons;
     }
-    boolean wirebugBVisible(int state) {
-        for (Module m : modules) if (!m.wirebugBVisible(state)) return false;
-        return true;
-    }
     boolean wirebugControlsEnabled() { for (Module m : modules) if (m.wirebugControlsEnabled()) return true; return false; }
     Bitmap branchIcon(Controls.Ctl owner, int branch) {
         for (Module m : modules) { Bitmap b = m.branchIcon(owner, branch); if (b != null) return b; }
@@ -305,6 +359,7 @@ final class RiseOptionalModules {
         return expiry;
     }
     boolean hudAdjustmentAvailable() { for (Module m : modules) if (m.hudAdjustmentAvailable()) return true; return false; }
+    boolean shaderWarmupAvailable() { for (Module m : modules) if (m.shaderWarmupAvailable()) return true; return false; }
     boolean hudAdjustmentEditing() { for (Module m : modules) if (m.hudAdjustmentEditing()) return true; return false; }
     void hudAdjustmentEditing(boolean active) { for (Module m : modules) m.hudAdjustmentEditing(active); }
     void resetHudLayout(float[][] positions) { for (Module m : modules) m.resetHudLayout(positions); }

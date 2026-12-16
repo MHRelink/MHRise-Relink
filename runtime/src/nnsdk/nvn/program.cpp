@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cerrno>
@@ -20,6 +21,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <fcntl.h>
 #include <fstream>
 #include <mutex>
 #include <string>
@@ -38,6 +40,18 @@
 #include "nnsdk/nvn/spirv_cache.h"
 #include "nnsdk/nvn/shader_pack.h"
 #include "nnsdk/nvn/shadow_control.h"
+#if __has_include("shader_warmup/warmup.h")
+#include "shader_warmup/warmup.h"
+#define RISE_SHADER_WARMUP_MODULE 1
+#endif
+#if __has_include("shader_fault_isolation/fault_isolation.h")
+#include "shader_fault_isolation/fault_isolation.h"
+#define RISE_SHADER_FAULT_ISOLATION_MODULE 1
+#endif
+#if __has_include("shader_runtime_capture/runtime_capture.h")
+#include "shader_runtime_capture/runtime_capture.h"
+#define RISE_SHADER_RUNTIME_CAPTURE_MODULE 1
+#endif
 #if __has_include("bindless_arrays/bindless_arrays.h")
 #include "bindless_arrays/bindless_arrays.h"
 #endif
@@ -81,7 +95,7 @@ thread_local bool t_cache_only = false, t_cache_missed = false;
 // 3: butterflies by 1..3 in pixel shaders become quad swaps (runtime/eden: EmitShuffleButterfly).
 // 4: Options::warp_barriers.
 // 5: those quad swaps also where the other subgroup operations are off (ARM's driver).
-constexpr uint32_t kKeyVersion = 5;
+constexpr uint32_t kKeyVersion = 6;
 
 // <datos>/spirv.bin: se empieza a leer con el primer programa del juego, bastante antes de su primer draw.
 // <datos>/no_spirv_cache al arrancar: sin fichero (y, en vivo, sin buscar ni guardar: se traduce todo como antes).
@@ -342,6 +356,7 @@ bool translation_key(const nvn::ProgramStage& stage, size_t bound, const nvnshad
     if (!o.multi_viewport) h.u32(0x4D56);  // (solo sin multiViewport: las claves de siempre no cambian)
     h.u32(o.shared_to_local);
     h.u32(o.optimize_stages);
+    h.u32(0x7716u | (o.precise_trig ? 1u : 0u) << 16 | (o.finite_colors ? 1u : 0u) << 17);
     h.u32(o.constants ? o.constants_size : ~0u);
     if (o.constants) h.bytes(o.constants, o.constants_size);
     h.u32(keep_barriers);
@@ -481,6 +496,11 @@ bool translate_stage(nvn::ProgramStage& out, uint64_t previous_stores = ~0ull, i
         // <datos>/no_nonuniform al traducir: sin la decoración NonUniform (si el driver se lleva mal con ella).
         options.nonuniform_indexing = c->nonuniform_sampled && !NVN_FLAG("no_nonuniform");
         options.multi_viewport = c->multi_viewport;
+#if __has_include("mali_numeric/translate.h")
+        const bool arm = c->props.vendorID == 0x13B5;
+        options.precise_trig = (arm || NVN_FLAG("precise_trig")) && !NVN_FLAG("no_mali_trig");
+        options.finite_colors = (arm || NVN_FLAG("finite_colors")) && !NVN_FLAG("no_mali_finite");
+#endif
     }
 #if __has_include("bindless_arrays/bindless_arrays.h")
     static const bool use_bindless = [] {
@@ -719,6 +739,29 @@ bool translate_stage(nvn::ProgramStage& out, uint64_t previous_stores = ~0ull, i
         NVN_LOG("vkCreateShaderModule: %s\n", nvn::vk_result_name(r));
         return false;
     }
+#if defined(RISE_SHADER_RUNTIME_CAPTURE_MODULE)
+    // Capture only live program translations. Pack warm-up and asynchronous
+    // prefetch must never feed their own input back into the runtime journal.
+    if (!t_prefetch && !t_warm && out.control && print && bound) {
+        std::array<uint8_t, nvn::shader_pack::kControlBytes> captured_control{};
+        if (safe_copy(captured_control.data(), out.control, captured_control.size()) == captured_control.size()) {
+            const uint32_t stage = nvn::shader_pack::le32(captured_control.data() + 0x714);
+            const uint32_t begin = nvn::shader_pack::le32(captured_control.data() + 0x700);
+            const uint32_t end = nvn::shader_pack::le32(captured_control.data() + 0x704);
+            const size_t captured_size = std::max(begin, end);
+            if (stage <= 5 && captured_size && captured_size <= bound && captured_size <= (16u << 20)) {
+                const char* data = getenv("NIER_DATA");
+                if (!nvn::shader_runtime_capture::enqueue(data ? data : "/sdcard/NieR", print, stage,
+                                                          captured_control.data(),
+                                                          reinterpret_cast<const uint8_t*>(out.code),
+                                                          static_cast<uint32_t>(captured_size))) {
+                    static std::atomic<bool> warned{false};
+                    if (!warned.exchange(true)) NVN_LOG("runtime shader capture: bounded queue rejected a record\n");
+                }
+            }
+        }
+    }
+#endif
     out.spirv_id = nvn::spirv_identity(out.shader);
     if (have_stripped) {  // la sin las barreras de sus bucles, para el interruptor en vivo
         if (nvn::create_shader_module(c->device, stripped.spirv, &out.stripped_module) != VK_SUCCESS)
@@ -942,6 +985,233 @@ void prefetch(uint64_t code, const void* control) {
     g_prefetch_cv.notify_one();
 }
 
+#if defined(RISE_SHADER_WARMUP_MODULE)
+struct WarmupWork {
+    nvn::shader_pack::Shader shader;
+    int fd = -1;
+    std::string source_id, record_id;
+};
+
+std::string warm_record_id(const nvn::shader_pack::Shader& s) {
+    char id[128];
+    snprintf(id, sizeof(id), "%u:%u:%llu:%016llx", s.stage, s.size,
+             (unsigned long long)s.record_offset, (unsigned long long)s.payload_hash);
+    return id;
+}
+
+// RSPK descriptors are opened at process startup and kept across the delay;
+// atomic replacement therefore selects the next process, never this run.
+void warmup_loop(std::string dir, int pack_fd, std::string pack_identity) {
+    pthread_setname_np(pthread_self(), "ShaderWarmup");
+    setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), 19);
+    nvn::pin_background_thread();
+    t_prefetch = t_warm = true;
+    nvn::shader_warmup::Session session;
+    session.open(dir, "pending", 0);
+#if defined(RISE_SHADER_FAULT_ISOLATION_MODULE)
+    nvn::shader_fault_isolation::Quarantine quarantine(dir);
+    if (quarantine.recover_running(
+            dir + "/shader_warmup.status",
+            [&session](const std::string& source, const std::string& record) {
+                return session.already_done(source, record);
+            }))
+        NVN_LOG("shader warm-up: isolated the shader left running by the previous process\n");
+#endif
+    size_t total = 0, done = 0, failed = 0, quarantined_count = 0;
+#if defined(RISE_SHADER_RUNTIME_CAPTURE_MODULE)
+    nvn::shader_runtime_capture::Snapshot sidecar;
+#endif
+    auto finish = [&](const char* state, const char* reason, const std::string& current = std::string()) {
+        session.publish(state, reason, total, done, failed, quarantined_count, current);
+        if (pack_fd >= 0) close(pack_fd);
+        pack_fd = -1;
+#if defined(RISE_SHADER_RUNTIME_CAPTURE_MODULE)
+        nvn::shader_runtime_capture::close_snapshot(sidecar);
+#endif
+    };
+    session.publish("starting", "startup_delay", 0, 0, 0, 0, "");
+    const auto delay_end = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    bool delay_paused = false;
+    while (std::chrono::steady_clock::now() < delay_end) {
+        const auto commands = session.poll();
+        if (commands.skip) {
+            finish("skipped", "skip_this_run");
+            return;
+        }
+        if (commands.paused != delay_paused) {
+            delay_paused = commands.paused;
+            session.publish(delay_paused ? "paused" : "waiting",
+                            delay_paused ? "user_paused" : "startup_delay", 0, 0, 0, 0, "");
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    }
+
+    std::vector<nvn::shader_pack::Shader> base_shaders;
+    const bool pack_ok = pack_fd >= 0 && nvn::shader_pack::read_fd(pack_fd, base_shaders);
+    if (pack_fd >= 0 && !pack_ok) NVN_LOG("shader warm-up: invalid or unsupported rise_shaders.pack snapshot\n");
+#if defined(RISE_SHADER_RUNTIME_CAPTURE_MODULE)
+    const bool sidecar_ok = nvn::shader_runtime_capture::open_snapshot(dir + "/rise_shaders.runtime.rspj", sidecar);
+    if (!sidecar_ok) nvn::shader_runtime_capture::close_snapshot(sidecar);
+#endif
+    std::string aggregate_source;
+    if (pack_ok) aggregate_source += "pack:" + pack_identity;
+#if defined(RISE_SHADER_RUNTIME_CAPTURE_MODULE)
+    if (sidecar_ok) {
+        if (!aggregate_source.empty()) aggregate_source += ';';
+        aggregate_source += "rspj:" + sidecar.source_id + ":" + std::to_string(sidecar.size);
+    }
+#endif
+    if (aggregate_source.empty()) {
+        finish("failed", "no_valid_shader_sources");
+        return;
+    }
+    session.set_source_id(aggregate_source);
+
+    std::vector<WarmupWork> work;
+    const bool all = NVN_FLAG("warmup_all");
+    auto add_source = [&](const std::vector<nvn::shader_pack::Shader>& entries, int fd, const std::string& id) {
+        for (auto shader : entries) {
+            if (shader.stage != 5 || (!all && shader.size < nvn::shader_pack::kWarmMin)) continue;
+            shader.source = fd == pack_fd ? 0 : 1;
+            work.push_back({shader, fd, id, warm_record_id(shader)});
+        }
+    };
+    if (pack_ok) add_source(base_shaders, pack_fd, "pack:" + pack_identity);
+#if defined(RISE_SHADER_RUNTIME_CAPTURE_MODULE)
+    if (sidecar_ok) add_source(sidecar.shaders, sidecar.fd, "rspj:" + sidecar.source_id);
+#endif
+    total = work.size();
+    auto& cache = nvn::spirv_cache::global();
+    if (!total) {
+        finish("complete", "no_eligible_shaders");
+        return;
+    }
+    session.publish("waiting", "spirv_cache", total, 0, 0, 0, "");
+    const auto cache_wait_start = std::chrono::steady_clock::now();
+    while (!cache.wait_loaded(std::chrono::seconds(1))) {
+        const auto commands = session.poll();
+        if (commands.skip) {
+            finish("skipped", "skip_this_run");
+            return;
+        }
+        if (std::chrono::steady_clock::now() - cache_wait_start > std::chrono::seconds(30)) {
+            finish("failed", "spirv_cache_timeout");
+            return;
+        }
+        session.publish(commands.paused ? "paused" : "waiting",
+                        commands.paused ? "user_paused" : "spirv_cache", total, 0, 0, 0, "");
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    }
+    if (cache.stats().loaded == 0 && !session.clear_resume()) {
+        NVN_LOG("shader warm-up: couldn't clear stale resume records for an empty SPIR-V cache\n");
+        finish("failed", "resume_write_failed");
+        return;
+    }
+    for (const auto& item : work) {
+        if (session.already_done(item.source_id, item.record_id)) ++done;
+#if defined(RISE_SHADER_FAULT_ISOLATION_MODULE)
+        else if (quarantine.contains(item.source_id, item.record_id)) {
+            ++failed;
+            ++quarantined_count;
+        }
+#endif
+    }
+    std::sort(work.begin(), work.end(), [](const auto& a, const auto& b) { return a.shader.size > b.shader.size; });
+    NVN_LOG("shader warm-up: %zu eligible compute shaders, %zu resumed, %zu quarantined\n", total, done,
+            quarantined_count);
+
+    std::vector<uint8_t> control(nvn::shader_pack::kControlBytes), code;
+    for (const auto& item : work) {
+        if (session.already_done(item.source_id, item.record_id)) continue;
+#if defined(RISE_SHADER_FAULT_ISOLATION_MODULE)
+        if (quarantine.contains(item.source_id, item.record_id)) continue;
+#endif
+        const std::string current = item.record_id;
+        const long threshold = item.shader.size > 128 * 1024 ? 2048 : 1536;
+        std::string last_wait_state;
+        auto publish_wait = [&](const char* state, const char* reason) {
+            const std::string marker = std::string(state) + ':' + reason;
+            if (marker == last_wait_state) return;
+            last_wait_state = marker;
+            session.publish(state, reason, total, done, failed, quarantined_count, current);
+        };
+        for (;;) {
+            const auto commands = session.poll();
+            if (commands.skip) {
+                finish("skipped", "skip_this_run", current);
+                return;
+            }
+            if (commands.paused) {
+                publish_wait("paused", "user_paused");
+                std::this_thread::sleep_for(std::chrono::milliseconds(500));
+                continue;
+            }
+            if (NVN_FLAG("no_shader_warmup") || NVN_FLAG("no_spirv_cache")) {
+                publish_wait("paused", "warmup_disabled");
+                std::this_thread::sleep_for(std::chrono::milliseconds(500));
+                continue;
+            }
+            if (available_mb() < threshold) {
+                publish_wait("waiting", "low_memory");
+                std::this_thread::sleep_for(std::chrono::milliseconds(500));
+                continue;
+            }
+            break;
+        }
+        const std::string in_flight = item.source_id + "|" + item.record_id;
+        session.publish("running", "", total, done, failed, quarantined_count, in_flight);
+        const auto& shader = item.shader;
+        const bool read_ok = nvn::shader_pack::read_record_fd(item.fd, shader, control, code, 0x1000);
+        nvn::ProgramStage stage;
+        bool translated = false;
+        if (read_ok) {
+            stage.code = reinterpret_cast<uint64_t>(code.data());
+            stage.control = control.data();
+            set_stage_constants(stage);
+            translated = code_print(stage, code.size()) == shader.print &&
+                         translate_stage(stage, ~0ull, 0, code.size());
+        }
+        if (auto* context = nvn::vk()) {
+            if (stage.module) vkDestroyShaderModule(context->device, stage.module, nullptr);
+            if (stage.stripped_module) vkDestroyShaderModule(context->device, stage.stripped_module, nullptr);
+        }
+        if (translated) {
+            cache.wait_idle();
+            // An empty write queue can still leave a memory-only entry when storage is full.
+            if (!cache.persisted(stage.cache_key)) {
+                NVN_LOG("shader warm-up: cache entry not written for %s; stopping\n", current.c_str());
+                finish("failed", "spirv_cache_not_persisted", current);
+                return;
+            }
+            if (!session.mark_done(item.source_id, item.record_id)) {
+                NVN_LOG("shader warm-up: resume append failed for %s\n", current.c_str());
+                finish("failed", "resume_write_failed", current);
+                return;
+            }
+            ++done;
+        } else {
+            ++failed;
+#if defined(RISE_SHADER_FAULT_ISOLATION_MODULE)
+            if (quarantine.add(item.source_id, item.record_id)) ++quarantined_count;
+#endif
+            NVN_LOG("shader warm-up: isolated %s (%s)\n", current.c_str(),
+                    read_ok ? "translation_failed" : "record_read_failed");
+        }
+        session.publish("running", "", total, done, failed, quarantined_count, current);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    finish("complete", "");
+}
+
+void start_warmup() {
+    if (NVN_FLAG("no_spirv_cache")) return;
+    const char* data = getenv("NIER_DATA");
+    const std::string dir = data ? data : "/sdcard/NieR";
+    const int fd = open((dir + "/rise_shaders.pack").c_str(), O_RDONLY | O_CLOEXEC);
+    const std::string source = fd >= 0 ? nvn::shader_pack::identity(fd) : std::string();
+    std::thread(warmup_loop, dir, fd, source).detach();
+}
+#else
 // The imported pack is compiled slowly on little cores after startup; gameplay still fills cache misses normally.
 void warmup_loop(std::string dir) {
     pthread_setname_np(pthread_self(), "ShaderWarmup");
@@ -999,6 +1269,10 @@ void warmup_loop(std::string dir) {
         if (stage.stripped_module) vkDestroyShaderModule(device, stage.stripped_module, nullptr);
         if (ok) {
             cache.wait_idle();  // Drain cache writes before saving progress.
+            if (!cache.persisted(stage.cache_key)) {
+                NVN_LOG("shader warm-up: cache entry not written; stopping\n");
+                break;
+            }
             if (completed) {
                 completed.write(reinterpret_cast<const char*>(&s.print), 8);
                 completed.flush();
@@ -1021,6 +1295,7 @@ void start_warmup() {
     if (access((dir + "/rise_shaders.pack").c_str(), R_OK) == 0)
         std::thread(warmup_loop, dir).detach();
 }
+#endif
 
 // --- Graphics shaders translated in the background ---
 // A graphics stage not in the SPIR-V cache yet was translated in NvnSubmit, with the frame stopped: 2-4 ms each, and a

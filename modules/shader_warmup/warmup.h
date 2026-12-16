@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include <cstddef>
+#include <string>
+#include <unordered_set>
+
+namespace nvn::shader_warmup {
+
+struct Commands {
+    bool paused = false;
+    bool skip = false;
+};
+
+class Session {
+  public:
+    bool open(const std::string& data_dir, const std::string& source_id, size_t total);
+    bool already_done(const std::string& source_id, const std::string& record_id) const;
+    bool mark_done(const std::string& source_id, const std::string& record_id);
+    bool clear_resume();
+    void set_source_id(const std::string& source_id) { source_id_ = source_id; }
+    Commands poll();
+    void publish(const char* state, const char* reason, size_t total, size_t done, size_t failed,
+                 size_t quarantined, const std::string& current);
+    const std::string& run_id() const { return run_id_; }
+
+  private:
+    static std::string key(const std::string& source_id, const std::string& record_id);
+    void load_resume();
+
+    std::string dir_, run_id_, source_id_;
+    std::unordered_set<std::string> completed_;
+    bool paused_ = false, skipped_ = false;
+    long long started_ms_ = 0;
+};
+
+}  // namespace nvn::shader_warmup

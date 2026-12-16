@@ -1,5 +1,6 @@
 #pragma once
 #include "nnsdk/game_profile.h"
+#include <cstring>
 #include <span>
 // The game's window at the aspect ratio chosen in the settings (Display → Aspect ratio), so the game renders the
 // wider picture itself, with more of the world to the sides, instead of a 16:9 one widened (game_window.cpp).
@@ -46,5 +47,9 @@ inline bool matches(std::span<const Site> sites, const uint8_t* base, size_t tex
 // Before the game starts: width and height are the phone's window (for Stretch). The patch takes effect from the
 // game's start; changed while it runs, the next start.
 void configure(Module& main, int width, int height);
+
+// Non-zero only after configure validated and patched every window site. This is
+// a game-window ratio, not the phone's aspect or the renderer's framebuffer size.
+double shape();
 
 }  // namespace game_window

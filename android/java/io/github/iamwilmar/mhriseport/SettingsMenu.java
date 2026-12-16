@@ -239,6 +239,7 @@ final class SettingsMenu implements RiseOptionalModules.Menu {
                     resetArmed = false;
                     ini.reset(SWITCHES);
                     ini.reset(cfg.optional().flags());
+                    cfg.optional().restoreDefaults();
                     build();
                 });
         header(tr("Resolution", "分辨率"));
@@ -494,27 +495,52 @@ final class SettingsMenu implements RiseOptionalModules.Menu {
         }
     }
 
+    static boolean makoAvailable(android.content.Context context, File folder) {
+        try {
+            return Boolean.TRUE.equals(Class.forName("io.github.iamwilmar.mhriseport.MakoFramegenAvailability")
+                    .getDeclaredMethod("available", android.content.Context.class, File.class).invoke(null, context, folder));
+        } catch (ReflectiveOperationException | LinkageError | RuntimeException ignored) {
+            return false;
+        }
+    }
+
     private void buildFrameGen() {
         if (folder == null) {
             note(tr("Pick the game folder first.", "请先选择游戏目录。"));
             return;
         }
         File dll = Drivers.losslessDll(activity);
-        File builtin = new File(folder, "fg_builtin");
-        boolean own = !dll.isFile() || builtin.exists();
+        File builtin = new File(folder, "fg_builtin"), makoFlag = new File(folder, "fg_mako");
+        boolean makoFiles = makoAvailable(activity, folder);
+        boolean mako = makoFiles && makoFlag.exists() && !builtin.exists();
+        boolean builtinGenerator = builtin.exists() || (!dll.isFile() && !mako) || (makoFlag.exists() && !mako);
         header(tr("Frame generation", "帧生成"));
+        String makoText = makoFiles ? tr(" MAKO-FG V1.24 is included.",
+                "也可选择随应用提供的 MAKO-FG V1.24。") : "";
         note(tr("Shows about twice the game's fps (30 → 60) by making a picture between each two of the game's. With your own "
-                + "Lossless.dll (from Lossless Scaling on Steam, Windows: in the program's folder; not included with the "
-                + "app) it can use Lossless Scaling's; otherwise the port's own.", "在相邻两帧之间生成中间帧，例如将 30 帧提升至 60 帧。可用内置算法，也可从自己的 Windows 版 Lossless Scaling 程序目录导入 Lossless.dll。"));
+                + "Lossless.dll it can use Lossless Scaling's frame generation;" + makoText + " otherwise it uses the port's built-in generator.",
+                "在相邻两帧之间生成中间帧，例如将 30 帧提升至 60 帧。可从自己的 Lossless Scaling 程序导入 Lossless.dll；"
+                        + (makoFiles ? "也可选择随应用提供的 MAKO-FG V1.24；" : "") + "否则使用内置算法。"));
         toggle(tr("Frame generation", "帧生成"), tr("On or off while you play (the same as the in-game panel's row).", "游戏中可随时开关，与游戏内面板的选项相同。"),
                 () -> has("lsfg") ? 1 : 0, v -> ini.set("lsfg", v != 0 ? "1" : "0"));
-        if (dll.isFile()) {
-            String[] kinds = {"Lossless Scaling", tr("Built-in", "内置")};
-            String size = String.format(java.util.Locale.ROOT, "%.1f MB", dll.length() / 1048576.0);
-            pick(tr("Generator", "帧生成算法"), tr("Lossless Scaling: sharper, heavier on the GPU (Lossless.dll, ", "Lossless Scaling 画质更清晰，GPU 开销也更大（Lossless.dll，") + size + tr("). Built-in: lighter, "
-                    + "runs on any GPU. Takes effect the next time the game starts.", "）。内置算法较轻量，适用于各种 GPU。下次启动生效。"), kinds, own ? 1 : 0, k -> {
-                if (k == 0) Drivers.deleteTree(builtin);
-                else builtin.mkdirs();
+        if (dll.isFile() || makoFiles) {
+            List<String> kinds = new ArrayList<>();
+            List<Integer> backends = new ArrayList<>();
+            if (dll.isFile()) { kinds.add("Lossless Scaling"); backends.add(0); }
+            kinds.add(tr("Built-in", "内置")); backends.add(1);
+            if (makoFiles) { kinds.add(tr("MAKO-FG (experimental)", "MAKO-FG（实验性）")); backends.add(2); }
+            int current = backends.indexOf(mako ? 2 : builtinGenerator ? 1 : 0);
+            String lossless = dll.isFile() ? tr("Lossless Scaling: sharper, heavier on the GPU (Lossless.dll, ", "Lossless Scaling 画质更清晰，GPU 开销也更大（Lossless.dll，")
+                    + String.format(java.util.Locale.ROOT, "%.1f MB", dll.length() / 1048576.0) + "). " : "";
+            String help = lossless + tr("Built-in: lighter, runs on any GPU. ", "内置算法较轻量，适用于各种 GPU。")
+                    + (makoFiles ? " " + tr("MAKO FG by Eugenio Segala: unmodified V1.24 model (CC BY-NC 4.0), for non-commercial research and education only.",
+                            "MAKO FG by Eugenio Segala：内置原版 V1.24 模型（CC BY-NC 4.0），仅限非商业研究和教育用途。") : "");
+            pick(tr("Generator", "帧生成算法"), help,
+                    kinds.toArray(new String[0]), current, k -> {
+                Drivers.deleteTree(builtin);
+                Drivers.deleteTree(makoFlag);
+                if (backends.get(k) == 1) builtin.mkdirs();
+                else if (backends.get(k) == 2) makoFlag.mkdirs();
             });
         }
         exclusive(tr("Target", "目标帧率"),
@@ -527,9 +553,10 @@ final class SettingsMenu implements RiseOptionalModules.Menu {
                 new String[] {null, "fg_target_60", "fg_target_90", "fg_target_120"});
         File half = new File(folder, "lsfg_flow_50"), full = new File(folder, "lsfg_flow_100");
         int level = full.exists() ? 2 : half.exists() ? 1 : 0;
-        String[] presets = own ? new String[] {tr("Light (motion at 1/4)", "轻量（运动分辨率 1/4）"), tr("Balanced (motion at 1/3)", "均衡（运动分辨率 1/3）"), tr("Sharp (motion at 1/2)", "清晰（运动分辨率 1/2）")}
-                               : new String[] {tr("Light (flow 25 %)", "轻量（光流 25%）"), tr("Balanced (flow 50 %)", "均衡（光流 50%）"), tr("Sharp (flow 100 %)", "清晰（光流 100%）")};
-        pick(tr("Quality Preset", "质量预设"), tr("How finely ", "调整") + (own ? tr("the generator", "帧生成算法") : "Lossless Scaling") + tr(" follows motion. Higher is "
+        String[] presets = builtinGenerator ? new String[] {tr("Light (motion at 1/4)", "轻量（运动分辨率 1/4）"), tr("Balanced (motion at 1/3)", "均衡（运动分辨率 1/3）"), tr("Sharp (motion at 1/2)", "清晰（运动分辨率 1/2）")}
+                                        : new String[] {tr("Light (flow 25 %)", "轻量（光流 25%）"), tr("Balanced (flow 50 %)", "均衡（光流 50%）"), tr("Sharp (flow 100 %)", "清晰（光流 100%）")};
+        String presetTarget = mako ? "MAKO-FG" : builtinGenerator ? tr("the generator", "帧生成算法") : "Lossless Scaling";
+        pick(tr("Quality Preset", "质量预设"), tr("How finely ", "调整") + presetTarget + tr(" follows motion. Higher is "
                 + "sharper with less smearing, and heavier on the GPU (each step about twice the work). Applies at once.", "的运动追踪精度。越高越清晰、拖影越少，每升一级 GPU 工作量约翻倍。立即生效。"),
                 presets, level, k -> {
                     Drivers.deleteTree(half);
@@ -648,10 +675,13 @@ final class SettingsMenu implements RiseOptionalModules.Menu {
         if (data == null) return;
         ShaderPack.Info pack = ShaderPack.installed(data);
         if (pack != null) {
-            long done = Math.min(ShaderPack.done(data), pack.warm);
-            note(tr("Shader pack: ", "着色器包：") + ShaderPack.describe(pack)
-                    + (done >= pack.warm ? tr("; all built.", "；已全部编译。")
-                                         : tr("; ", "；") + done + tr(" built so far.", " 个已编译。")));
+            String summary = tr("Shader pack: ", "着色器包：") + ShaderPack.describe(pack);
+            if (!cfg.optional().shaderWarmupAvailable()) {
+                long done = Math.min(ShaderPack.done(data), pack.warm);
+                summary += done >= pack.warm ? tr("; all built.", "；已全部编译。")
+                        : tr("; ", "；") + done + tr(" built so far.", " 个已编译。");
+            }
+            note(summary);
         } else {
             note(tr("No shader pack. It translates compute shaders ahead in the background, starting about a minute "
                             + "after launch, to reduce first-use effect stutter. Generate one from your own game files "
@@ -659,6 +689,9 @@ final class SettingsMenu implements RiseOptionalModules.Menu {
                     "尚无着色器包。添加后会在启动约一分钟后于后台提前翻译计算着色器，减少特效首次出现时的卡顿。"
                             + "可用 tools/rise_shader_pack.py 从你自己的游戏文件生成。"));
         }
+        RiseOptionalModules.shaderPackBuildAction(activity, data, null, chinese, (title, run) ->
+                action(title, tr("Scan the current game and DLC. The new pack is used after restarting.",
+                        "扫描当前游戏和 DLC，生成的着色器包从下次启动生效。"), run));
         action(tr("Add a shader pack (.pack or .zip)", "添加着色器包（.pack 或 .zip）"),
                 tr("Replaces the installed pack after validation. Previously compiled cache entries stay. "
                         + "The new pack is used after restarting the game.",
@@ -2244,7 +2277,7 @@ final class SettingsMenu implements RiseOptionalModules.Menu {
         list.addView(line);
     }
 
-    private void note(String s) {
+    public void note(String s) {
         TextView t = text(s, 13, DIM, false);
         t.setPadding(dp(4), dp(6), dp(4), dp(2));
         list.addView(t);
@@ -2445,7 +2478,7 @@ final class SettingsMenu implements RiseOptionalModules.Menu {
     private void saveReport() {
         reportStatus = tr("Saving the report…", "正在保存报告…");
         build();
-        BugReport.save(folder, chinese, done -> activity.runOnUiThread(() -> {
+        BugReport.save(folder, activity.getFilesDir(), RiseOptionalModules.lanDiagnosticsEnabled(activity), chinese, done -> activity.runOnUiThread(() -> {
             reportStatus = done;
             build();
         }));
@@ -2479,7 +2512,7 @@ final class SettingsMenu implements RiseOptionalModules.Menu {
 
     // Every switch the menu has ever written as its own file, so Restore default settings clears old folders too.
     private static final String[] SWITCHES = {
-        "60fps", "adreno_turbo", "fast_textures", "cutout", "system_bars", "cool_down", "no_hud_heat", "no_tight_barriers", "tight_barriers", "barrier_bits", "int_attribs", "gpu_unswizzle", "async_present", "pipeline_threads_1", "pipeline_threads_3", "pipeline_threads_4", "fg_target_60", "fg_target_90", "fg_target_120", "dynamic_state", "vertex_input_state",
+        "fg_builtin", "fg_mako", "60fps", "adreno_turbo", "fast_textures", "cutout", "system_bars", "cool_down", "no_hud_heat", "no_tight_barriers", "tight_barriers", "barrier_bits", "int_attribs", "gpu_unswizzle", "async_present", "pipeline_threads_1", "pipeline_threads_3", "pipeline_threads_4", "fg_target_60", "fg_target_90", "fg_target_120", "dynamic_state", "vertex_input_state",
         "no_dynamic_state", "astc_cache_in_data_folder", "bc_astc", "aspect_16_10", "aspect_21_9", "aspect_4_3", "aspect_stretch", "bindless_arrays", "breadcrumbs",
         "capture_button", "count_check", "depth_gequal", "dock_mode", "effects_lower", "effects_lowest", "fast_depth", "fps_20", "fps_25", "fps_40",
         "fps_45", "gpu_occlusion", "hud_battery", "hud_cpu", "hud_frametime", "hud_gpu", "hud_ram", "hud_shaders", "no_hud_battery", "no_hud_cpu",

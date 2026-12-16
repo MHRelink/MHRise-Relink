@@ -32,6 +32,10 @@
 #if __has_include("performance_hud/performance_hud.h")
 #include "performance_hud/performance_hud.h"
 #endif
+#if __has_include("present_grid/present_grid.h")
+#include "present_grid/present_grid.h"
+#define NVN_HAS_PRESENT_GRID_MODULE 1
+#endif
 
 namespace {
 
@@ -201,6 +205,9 @@ bool build_swapchain(nvn::Window& w) {
 void destroy_swapchain(nvn::Window& w) {
     auto* c = nvn::vk();
     if (!c) return;
+#if defined(NVN_HAS_PRESENT_GRID_MODULE)
+    nvn::present_grid::reset();
+#endif
     for (auto& image : w.images) {
         if (image.pending) vkWaitForFences(c->device, 1, &image.released, VK_TRUE, UINT64_MAX);
 #if __has_include("performance_hud/performance_hud.h")
@@ -238,9 +245,15 @@ VkResult nvn::Window::queue_image(uint32_t index, const VkPresentTimeGOOGLE* whe
     pi.pSwapchains = &swapchain;
     pi.pImageIndices = &index;
     VkPresentTimesInfoGOOGLE timing{VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE};
-    if (when && c->display_timing) {
+    VkPresentTimeGOOGLE grid_when{};
+    const VkPresentTimeGOOGLE* present_time = when;
+#if defined(NVN_HAS_PRESENT_GRID_MODULE)
+    if (!present_time && nvn::present_grid::next(c, *this, nvn::frame_period_ns(), grid_when))
+        present_time = &grid_when;
+#endif
+    if (present_time && c->display_timing) {
         timing.swapchainCount = 1;
-        timing.pTimes = when;
+        timing.pTimes = present_time;
         pi.pNext = &timing;
     }
     VkSwapchainPresentFenceInfoEXT fences{VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT};

@@ -394,6 +394,11 @@ void Cache::wait_idle() {
     cv_.wait(lock, [this] { return !opened_ || (loaded_ && queue_.empty() && !writing_); });
 }
 
+bool Cache::persisted(const Key& key) {
+    std::lock_guard lock(mutex_);
+    return index_.count(key) != 0;
+}
+
 Cache& global() {
     static Cache* cache = new Cache;
     return *cache;

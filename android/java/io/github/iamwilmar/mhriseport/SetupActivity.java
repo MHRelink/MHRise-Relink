@@ -534,6 +534,8 @@ public final class SetupActivity extends Activity {
         }
         action(tr("Version: " + activeProfile.label(false), "版本：" + activeProfile.label(true)), false, v -> chooseProfile());
         action(tr("GPU driver", "GPU 驱动"), false, v -> startActivity(new Intent(this, DriverActivity.class)));
+        if (ready) RiseOptionalModules.shaderPackBuildAction(this, data, r, chinese,
+                (title, run) -> action(title, false, v -> run.run()));
         if (message != null) say(message.get(), color);
         first.requestFocus();
     }
@@ -563,10 +565,13 @@ public final class SetupActivity extends Activity {
                     android.widget.Toast.LENGTH_LONG).show();
             return;
         }
-        RiseOptionalModules.prepareLaunch(this);
-        startActivity(new Intent(this, GameActivity.class));
-        overridePendingTransition(0, 0);
-        finish();
+        RiseOptionalModules.shaderPackBeforeLaunch(this, data, found, chinese, () -> {
+            if (isFinishing() || isDestroyed()) return;
+            RiseOptionalModules.prepareLaunch(this);
+            startActivity(new Intent(this, GameActivity.class));
+            overridePendingTransition(0, 0);
+            finish();
+        });
     }
 
     // ---- files/ ---------------------------------------------------------------------------------------------------------

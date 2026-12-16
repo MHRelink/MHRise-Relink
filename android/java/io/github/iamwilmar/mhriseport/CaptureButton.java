@@ -64,7 +64,8 @@ final class CaptureButton extends View {
         host.tick();
         setState(State.SAVING);
         toast("Saving the report…");
-        BugReport.save(host.folder(), result -> post(() -> {
+        BugReport.save(host.folder(), getContext().getFilesDir(),
+                RiseOptionalModules.lanDiagnosticsEnabled(getContext()), false, result -> post(() -> {
             setState(result.startsWith("Report saved") ? State.DONE : State.FAILED);
             toast(result);
         }));

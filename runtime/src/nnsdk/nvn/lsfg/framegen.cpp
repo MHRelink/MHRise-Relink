@@ -29,6 +29,10 @@
 #include "nnsdk/nvn/lsfg/chain.h"
 #include "nnsdk/nvn/lsfg/dll.h"
 #include "nnsdk/nvn/lsfg/motion.h"
+#if __has_include("mako_framegen/mako.h")
+#include "mako_framegen/mako.h"
+#define NVN_HAS_MAKO_FRAMEGEN 1
+#endif
 #include "nnsdk/nvn/nvn.h"
 #include "nnsdk/nvn/objects.h"
 
@@ -129,7 +133,7 @@ private:
     // Hilo de fondo: compila (la primera vez) y monta una cadena; el hilo que presenta recoge el resultado.
     struct Job {
         std::mutex m;
-        bool busy = false, done = false, fatal = false, missing = false, fell_back = false;
+        bool busy = false, done = false, fatal = false, missing = false, fell_back = false, mako_failed = false;
         Generator* chain = nullptr;  // sin unique_ptr: un resultado sin recoger no se destruye al salir del proceso
         std::string why;
         double ms = 0;
@@ -139,8 +143,23 @@ private:
     const char* variant_ = "";
     // The built-in generator (motion.h) instead of LSFG: chosen (<datos>/fg_builtin), or LSFG couldn't run here (no DLL,
     // or its chain can't be built on this GPU), which holds until the game restarts
-    bool lsfg_unusable_ = false;
-    bool want_builtin() const { return lsfg_unusable_ || NVN_FLAG("fg_builtin"); }
+    bool lsfg_unusable_ = false, mako_unusable_ = false;
+    bool want_mako() const {
+#if defined(NVN_HAS_MAKO_FRAMEGEN)
+        return !mako_unusable_ && !NVN_FLAG("fg_builtin") && NVN_FLAG("fg_mako") && Mako::available();
+#else
+        return false;
+#endif
+    }
+    bool want_builtin() const {
+        if (lsfg_unusable_ || NVN_FLAG("fg_builtin")) return true;
+#if defined(NVN_HAS_MAKO_FRAMEGEN)
+        return NVN_FLAG("fg_mako") && (mako_unusable_ || !Mako::available());
+#else
+        return NVN_FLAG("fg_mako");
+#endif
+    }
+    char wanted_kind() const { return want_mako() ? 'M' : want_builtin() ? 'b' : 'L'; }
 
     Generator* chain_ = nullptr;    // la que se usa
     Generator* retired_ = nullptr;  // apagada o reconstruida: se suelta cuando la GPU acaba sus envíos
@@ -173,9 +192,9 @@ uint32_t FrameGen::swapchain_images(const VkSurfaceCapabilitiesKHR& caps, bool r
     if (!dll.empty()) {
         n = 4 + kMaxExtra;
         NVN_LOG("lsfg: hay %s: swapchain de %u imágenes (los frames generados y el real van seguidos)\n", dll.c_str(), n);
-    } else if (reserve && Motion::available()) {
+    } else if (reserve && (Motion::available() || want_mako())) {
         n = 4 + kMaxExtra;
-        NVN_LOG("lsfg: sin Lossless.dll, generador propio disponible: swapchain de %u imágenes\n", n);
+        NVN_LOG("lsfg: sin Lossless.dll, generador Vulkan disponible: swapchain de %u imágenes\n", n);
     }
     return caps.maxImageCount ? std::min(n, caps.maxImageCount) : n;
 }
@@ -313,16 +332,34 @@ void FrameGen::start_job(VkExtent2D extent, VkFormat format, float flow) {
         job_.busy = true;
         job_.done = false;
     }
-    const bool builtin = want_builtin();
+    const bool mako = want_mako();
+    const bool builtin = want_builtin() || mako;
     const bool need_compile = !compiled_ && !builtin;
     state_ = State::Waiting;
     if (need_compile) NVN_LOG("lsfg: compilando los shaders en segundo plano (hasta entonces, sin generar)\n");
-    std::thread([this, extent, format, flow, need_compile, builtin] {
+    std::thread([this, extent, format, flow, need_compile, builtin, mako] {
         pthread_setname_np(pthread_self(), "NvnLsfg");
         const Clock::time_point t0 = Clock::now();
         std::string why;
-        bool fatal = false, missing = false, fell_back = false;
+        bool fatal = false, missing = false, fell_back = false, mako_failed = false;
         std::unique_ptr<Generator> chain;
+#if defined(NVN_HAS_MAKO_FRAMEGEN)
+        if (mako) {
+            const std::string crumb = data_path("mako_compilando");
+            if (access(crumb.c_str(), F_OK) == 0) {
+                why = "the previous MAKO-FG initialization did not finish (" + crumb + ")";
+            } else {
+                if (FILE* f = fopen(crumb.c_str(), "w")) fclose(f);
+                auto candidate = std::make_unique<Mako>();
+                if (candidate->create(extent, format, flow, &why)) chain = std::move(candidate);
+            }
+            unlink(crumb.c_str());  // A stale crash marker skips this run; allow one retry after restart.
+            if (!chain) {
+                NVN_LOG("lsfg: MAKO-FG unavailable (%s); falling back to the built-in generator\n", why.c_str());
+                mako_failed = true;
+            }
+        }
+#endif
         if (!builtin) {
             if (need_compile && !compile(&why, &missing)) {
                 fatal = !missing;
@@ -349,6 +386,7 @@ void FrameGen::start_job(VkExtent2D extent, VkFormat format, float flow) {
         job_.fatal = fatal;
         job_.missing = missing;
         job_.fell_back = fell_back;
+        job_.mako_failed = mako_failed;
         job_.chain = chain.release();
         job_.why = why;
         job_.ms = ms_between(t0, Clock::now());
@@ -359,7 +397,7 @@ void FrameGen::start_job(VkExtent2D extent, VkFormat format, float flow) {
 void FrameGen::poll_job() {
     std::unique_ptr<Generator> chain;
     std::string why;
-    bool fatal, missing, fell_back;
+    bool fatal, missing, fell_back, mako_failed;
     double took;
     {
         std::lock_guard lock(job_.m);
@@ -371,9 +409,11 @@ void FrameGen::poll_job() {
         fatal = job_.fatal;
         missing = job_.missing;
         fell_back = job_.fell_back;
+        mako_failed = job_.mako_failed;
         took = job_.ms;
     }
     if (fell_back) lsfg_unusable_ = true;  // (no more tries with LSFG this session)
+    if (mako_failed) mako_unusable_ = true;  // (no more retries for this session)
     if (missing) {  // sin DLL: se reintenta al apagar y volver a encender
         NVN_LOG("lsfg: %s; se reintenta al quitar y volver a poner <datos>/lsfg\n", why.c_str());
         missing_dll_ = true;
@@ -614,9 +654,8 @@ void FrameGen::present(Window& w, ResourceRef<Texture> source, int64_t lead_ns) 
     crop.extent.height = w.crop.extent.height ? std::min<uint32_t>(w.crop.extent.height, t->desc.height - crop.offset.y)
                                               : static_cast<uint32_t>(t->desc.height - crop.offset.y);
     const VkExtent2D extent{crop.extent.width * (reduced ? 3 : 4) / 4, crop.extent.height * (reduced ? 3 : 4) / 4};
-    const bool own = chain_ && chain_->name()[0] == 'b';  // (the built-in one)
     if (!chain_ || chain_->extent().width != extent.width || chain_->extent().height != extent.height ||
-        chain_->format() != t->vk_format || own != want_builtin() || chain_->flow() != flow) {
+        chain_->format() != t->vk_format || chain_->name()[0] != wanted_kind() || chain_->flow() != flow) {
         if (chain_) retire();
         if (!chain_ && !retired_) start_job(extent, t->vk_format, flow);
         warm_ = 0;

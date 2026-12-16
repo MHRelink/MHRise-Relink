@@ -84,6 +84,15 @@ out-*/
 /carpeta.txt
 /game_folder.txt
 *.log
+lan-diagnostics.log.1
+rise_shaders.pack*
+rise_shaders.runtime.rspj
+spirv.bin
+spirv_warm.done
+shader_warmup.status*
+shader_warmup.control*
+shader_warmup.resume*
+shader_warmup.quarantine
 *.dmp
 
 # Local assistant preferences, scratch scripts and private diagnostic reports
@@ -97,6 +106,10 @@ out-*/
 
 # Local tests, fixtures and diagnostic scripts are not distributed.
 tests/
+/modules/*/checks/
+/modules/shader_warmup/.gitignore
+/modules/shader_pack_builder/.gitignore
+/modules/lan_diagnostics/.gitignore
 /modules/*/check/
 /tools/*_test.*
 /tools/check_lua_reflection.py

@@ -109,7 +109,7 @@ final class TouchPad extends View {
     private final Paint barPaint = new Paint(Paint.ANTI_ALIAS_FLAG), barText = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint wheelGlowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF rect = new RectF();
-    private final android.graphics.Bitmap wirebugAction;
+    private final android.graphics.Bitmap wirebugAction, wirebugB;
     // The player's pictures for the controls (Controls.image), loaded once per imageVersion
     private final android.graphics.Bitmap[] bitmaps = new android.graphics.Bitmap[Ctl.values().length];
     private int bitmapsVersion = -1;
@@ -248,19 +248,7 @@ final class TouchPad extends View {
     private void pollGameState() {
         int next = host.gameTouchState();
         boolean controlsWereVisible = cfg.optional().controlsVisible();
-        if (((next ^ gameState) & (RiseGameState.VILLAGE | RiseGameState.CAN_RUN | RiseGameState.WIREBUG_MODIFIERS
-                | RiseGameState.WIREBUG_B_VISIBLE | RiseGameState.WIREBUG_B_STATE_KNOWN)) != 0) invalidate();
-        if (cfg.optional().wirebugBVisible(gameState) && !cfg.optional().wirebugBVisible(next)) {
-            latched[Ctl.WIREBUG_B.ordinal()] = false;
-            if (!editing) for (Finger f : fingers) {
-                if (f.id < 0 || f.ctl != Ctl.WIREBUG_B) continue;
-                releaseButtonCamera(f);
-                f.id = -1;
-                f.ctl = null;
-                f.mask = 0;
-                f.gesture.cancel();
-            }
-        }
+        if (((next ^ gameState) & (RiseGameState.VILLAGE | RiseGameState.CAN_RUN | RiseGameState.WIREBUG_MODIFIERS)) != 0) invalidate();
         if (((next ^ gameState) & (RiseGameState.MENU | RiseGameState.HUNT_HUD | RiseGameState.ITEM_POUCH | RiseGameState.VILLAGE)) != 0) {
             cfg.optional().reset();
             removeCallbacks(wheelExpiry);
@@ -297,6 +285,14 @@ final class TouchPad extends View {
     boolean editing;
     private Ctl selected;
 
+    private static android.graphics.Bitmap wirebugIcon(Context context, String asset) {
+        try (java.io.InputStream in = context.getAssets().open(asset)) {
+            return android.graphics.BitmapFactory.decodeStream(in);
+        } catch (java.io.IOException ignored) {
+            return null;
+        }
+    }
+
     TouchPad(Context context, Controls cfg, Host host) {
         this(context, cfg, host, !(context instanceof GameActivity &&
                 new Ini(SettingsMenu.gameFolder((GameActivity) context)).on("static_touch_panel")));
@@ -307,13 +303,8 @@ final class TouchPad extends View {
         this.cfg = cfg;
         this.host = host;
         this.animateControls = animateControls;
-        android.graphics.Bitmap wirebug;
-        try (java.io.InputStream in = context.getAssets().open("wirebug_action.png")) {
-            wirebug = android.graphics.BitmapFactory.decodeStream(in);
-        } catch (java.io.IOException ignored) {
-            wirebug = null;
-        }
-        wirebugAction = wirebug;
+        wirebugAction = wirebugIcon(context, "wirebug_action.png");
+        wirebugB = wirebugIcon(context, "wirebug_b.png");
         java.util.Arrays.fill(publishedHud, Float.NaN);
         for (int k = 0; k < artwork.length; ++k) artwork[k] = new Appearance();
         for (int i = 0; i < MAX_FINGERS; i++) fingers[i] = new Finger();
@@ -460,7 +451,6 @@ final class TouchPad extends View {
             return false;
         if (c == Ctl.PALAMUTE && !cfg.optional().rideVisible(gameState, editing)) return false;
         if (c.wirebug() && !cfg.optional().wirebugControlsEnabled()) return false;
-        if (!editing && c == Ctl.WIREBUG_B && !cfg.optional().wirebugBVisible(gameState)) return false;
         if (c == Ctl.AUTO_ZR && cfg.optional().autoRunState() >= 0) return false;
         if (c == Ctl.AUTO_RUN_R && cfg.optional().autoRunState() < 0) return false;
         if (c == Ctl.MOD && !modsAvailable) return false;
@@ -1485,7 +1475,7 @@ final class TouchPad extends View {
         boolean defaultRideIcon = picture == null && ctl == Ctl.PALAMUTE;
         if (defaultRideIcon) picture = cfg.optional().controlIcon(ctl);
         if (ctl == Ctl.WIREBUG_A || ctl == Ctl.WIREBUG_X || ctl == Ctl.WIREBUG_B || ctl == Ctl.WIREBUG_XA) {
-            if (picture == null) picture = wirebugAction;
+            if (picture == null) picture = ctl == Ctl.WIREBUG_B ? wirebugB : wirebugAction;
             String text = Controls.names(cfg.optional().controlButtons(ctl, gameState, cfg.buttons(ctl)));
             glyphs.custom(c, x, y, r, cfg.shape[k] == 0 ? 1 : cfg.shape[k], 0,
                     text, false, down, a, Controls.COLOR_FILLS[cfg.color[k]], picture,

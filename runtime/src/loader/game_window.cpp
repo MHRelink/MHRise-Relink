@@ -8,6 +8,7 @@
 #include "loader/game_window.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <utility>
@@ -17,6 +18,8 @@
 
 namespace game_window {
 namespace {
+
+std::atomic<double> configured_shape{0};
 
 // The shape chosen in the settings (0: the game's own 16:9)
 double chosen_shape(int width, int height) {
@@ -37,6 +40,7 @@ std::pair<int, int> fit(double shape, int w, int h) {
 }  // namespace
 
 void configure(Module& main, int width, int height) {
+    configured_shape.store(0, std::memory_order_relaxed);
     const double shape = chosen_shape(width, height);
     if (shape <= 0 || std::fabs(shape / (16.0 / 9.0) - 1.0) < 0.005) return;
     const auto handheld = fit(shape, 1280, 720), docked = fit(shape, 1920, 1080);
@@ -50,8 +54,11 @@ void configure(Module& main, int width, int height) {
         const auto& size = s.docked ? docked : handheld;
         *reinterpret_cast<uint32_t*>(main.addr(s.offset)) = movz(s.reg, unsigned(s.width ? size.first : size.second));
     }
+    configured_shape.store(shape, std::memory_order_release);
     printf("[display] the game's window at %.3f: %dx%d handheld, %dx%d docked\n", shape, handheld.first, handheld.second,
            docked.first, docked.second);
 }
+
+double shape() { return configured_shape.load(std::memory_order_acquire); }
 
 }  // namespace game_window

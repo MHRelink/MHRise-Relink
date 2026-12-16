@@ -146,6 +146,7 @@ struct Options {
     // caso de los pesos a cero) y con -O se arregla. Si no valida o el optimizador falla, queda el de Eden
     // (Translated::spirv_opt). 0: nada (shadertool sin SPIRV_OPT).
     uint32_t optimize_stages = 0;
+    bool precise_trig = false, finite_colors = false;
     // c1: las constantes que el compilador dejó tras el código (sección de control 0x700..0x704). Son parte
     // del programa, así que se conocen al traducir: Eden lee de ahí las tablas de salto de BRX/JMX
     // (un switch del shader). Sin ellas todas las entradas valían 0 y los casos no se traducían.

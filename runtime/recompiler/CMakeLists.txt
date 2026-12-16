@@ -24,6 +24,9 @@ add_library(rise_shader_translator ALIAS eden_shader)
 target_compile_features(eden_shader PUBLIC cxx_std_20)
 target_include_directories(eden_shader BEFORE PUBLIC ${CMAKE_CURRENT_LIST_DIR}/shim)
 target_include_directories(eden_shader PUBLIC ${EDEN}/src)
+if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/../../modules/mali_numeric/translate.h")
+  target_include_directories(eden_shader PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../modules")
+endif()
 file(GLOB BOOST_INCLUDES ${TP}/boost/libs/*/include)
 target_include_directories(eden_shader SYSTEM PUBLIC ${BOOST_INCLUDES})
 target_link_libraries(eden_shader PUBLIC fmt::fmt sirit::sirit)
@@ -43,6 +46,11 @@ file(GLOB_RECURSE NVN_TRADUCTOR_FICHEROS
   ${TP}/sirit/src/*.cpp ${TP}/sirit/src/*.h ${TP}/sirit/include/*.h
   ${CMAKE_CURRENT_LIST_DIR}/*.cpp ${CMAKE_CURRENT_LIST_DIR}/*.h ${CMAKE_CURRENT_LIST_DIR}/*.cmake
   ${CMAKE_CURRENT_LIST_DIR}/shim/*)
+if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/../../modules/mali_numeric/translate.h")
+  file(GLOB_RECURSE MALI_NUMERIC_FILES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_LIST_DIR}/../../modules/mali_numeric/*.h")
+  list(APPEND NVN_TRADUCTOR_FICHEROS ${MALI_NUMERIC_FILES})
+endif()
 list(SORT NVN_TRADUCTOR_FICHEROS)
 set(NVN_TRADUCTOR_TODO "")
 foreach(f IN LISTS NVN_TRADUCTOR_FICHEROS)

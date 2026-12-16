@@ -19,6 +19,9 @@
 #include "loader/nso.h"
 #include "loader/probe.h"
 #include "loader/tls.h"
+#if defined(MHRISE_SPIN_WAIT_MODULE)
+#include "spin_wait/spin.h"
+#endif
 #include "nnsdk/host.h"
 #include "nnsdk/game_profile.h"
 #include "nnsdk/rutas.h"
@@ -164,9 +167,11 @@ int nier_run(const RunConfig& cfg) {
     if (const char* priv = getenv("NIER_INTERNO"))
         player_update = prepare_player_probe(g_main, std::filesystem::path(priv) / "reframework");
 #endif
-    if (!relocate(g_main, resolve, err) || !probe::install(g_main, err, player_update) || !tls::patch(g_main, err) ||
-        !protect(g_main, err))
-        die(err);
+    if (!relocate(g_main, resolve, err) || !probe::install(g_main, err, player_update)) die(err);
+#if defined(MHRISE_SPIN_WAIT_MODULE)
+    spin::patch(g_main);
+#endif
+    if (!tls::patch(g_main, err) || !protect(g_main, err)) die(err);
     report_imports(cfg.list_stubs);
 
     NnsdkHost host{};

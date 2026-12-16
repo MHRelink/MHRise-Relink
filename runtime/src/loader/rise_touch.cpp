@@ -129,12 +129,8 @@ void update(const Module &main, rise::Tdb &db, uintptr_t context, uintptr_t mana
             if (lua_pcall(L, 0, 1, 0)) r.error();
             else {
                 const auto mode = lua_isinteger(L, -1) ? lua_tointeger(L, -1) : 0;
-                constexpr unsigned shoulders = WirebugL | WirebugZl | WirebugR | WirebugZr;
-                constexpr unsigned allowed = shoulders | WirebugBVisible | WirebugBStateKnown;
-                const auto selected = unsigned(mode) & shoulders;
-                const bool one_shoulder = selected == 0 || selected == WirebugL || selected == WirebugZl
-                        || selected == WirebugR || selected == WirebugZr;
-                if (mode >= 0 && one_shoulder && (unsigned(mode) & ~allowed) == 0) result |= unsigned(mode);
+                if (mode == WirebugL || mode == WirebugZl || mode == WirebugR || mode == WirebugZr)
+                    result |= unsigned(mode);
                 lua_pop(L, 1);
             }
         }

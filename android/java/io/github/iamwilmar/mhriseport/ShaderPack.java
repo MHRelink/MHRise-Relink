@@ -25,9 +25,9 @@ final class ShaderPack {
     private ShaderPack() {}
 
     static final String NAME = "rise_shaders.pack", DONE = "spirv_warm.done";
-    private static final int CONTROL = 0x880, WARM_MIN = 8 << 10;  // (as the warm-up: computes from 8 KB)
-    private static final long MAX_BYTES = 1L << 30;
-    private static final int MAX_CODE = 16 << 20;
+    static final int CONTROL = 0x880, WARM_MIN = 8 << 10;  // (as the warm-up: computes from 8 KB)
+    static final long MAX_BYTES = 1L << 30;
+    static final int MAX_CODE = 16 << 20;
 
     static final class Info {
         int shaders, computes, warm;  // warm: the computes the warm-up builds
@@ -44,7 +44,18 @@ final class ShaderPack {
     }
 
     private static Info inspect(File pack) throws IOException {
-        try (RandomAccessFile f = new RandomAccessFile(pack, "r")) {
+        return inspect(pack, -1, false, null);
+    }
+
+    static java.util.Set<Long> resumePrints(File pack, int expectedShaders) throws IOException {
+        if (expectedShaders < 0) throw new IOException("invalid shader checkpoint");
+        java.util.Set<Long> prints = new java.util.HashSet<>();
+        inspect(pack, expectedShaders, true, prints);
+        return prints;
+    }
+
+    private static Info inspect(File pack, int prefixCount, boolean trim, java.util.Set<Long> prints) throws IOException {
+        try (RandomAccessFile f = new RandomAccessFile(pack, trim ? "rw" : "r")) {
             long length = f.length();
             byte[] head = new byte[16];
             if (length < 12 || length > MAX_BYTES) throw new IOException("shader pack must be between 12 bytes and 1 GiB");
@@ -52,8 +63,10 @@ final class ShaderPack {
             ByteBuffer b = ByteBuffer.wrap(head).order(ByteOrder.LITTLE_ENDIAN);
             if (!new String(head, 0, 4, StandardCharsets.US_ASCII).equals("RSPK") || b.getInt(4) != 1)
                 throw new IOException("not a version 1 RSPK shader pack");
-            long count = b.getInt(8) & 0xFFFFFFFFL;
-            if (count == 0 || count > (length - 12) / (16 + CONTROL))
+            long declared = b.getInt(8) & 0xFFFFFFFFL;
+            long count = prefixCount < 0 ? declared : prefixCount;
+            if (prefixCount < -1 || (prefixCount == -1 && count == 0) || count > declared
+                    || count > (length - 12) / (16 + CONTROL))
                 throw new IOException("invalid shader count");
             byte[] control = new byte[CONTROL];
             ByteBuffer c = ByteBuffer.wrap(control).order(ByteOrder.LITTLE_ENDIAN);
@@ -63,11 +76,13 @@ final class ShaderPack {
                 if (at + 16 + CONTROL > length) throw new IOException("truncated shader record");
                 f.seek(at);
                 f.readFully(head);
+                long print = b.getLong(0);
                 int stage = b.getInt(8);
                 long size = b.getInt(12) & 0xFFFFFFFFL;
                 at += 16 + CONTROL + size;
-                if (b.getLong(0) == 0 || stage < 0 || stage > 5 || size == 0 || size > MAX_CODE || at > length)
+                if (print == 0 || stage < 0 || stage > 5 || size == 0 || size > MAX_CODE || at > length)
                     throw new IOException("invalid shader record (nonzero print, stage 0-5, code at most 16 MiB)");
+                if (prints != null && !prints.add(print)) throw new IOException("duplicate shader print in checkpoint");
                 f.readFully(control);
                 long begin = c.getInt(0x700) & 0xFFFFFFFFL, end = c.getInt(0x704) & 0xFFFFFFFFL;
                 if (c.getInt(0) != 0x98761234 || c.getInt(0x714) != stage
@@ -79,8 +94,15 @@ final class ShaderPack {
                     if (size >= WARM_MIN) info.warm++;
                 }
             }
-            info.bytes = length;
-            if (at != length) throw new IOException("extra bytes after the last shader record");
+            if (trim) {
+                f.setLength(at);
+                f.seek(8);
+                f.writeInt(Integer.reverseBytes((int) count));
+                info.bytes = at;
+            } else {
+                info.bytes = length;
+                if (at != length) throw new IOException("extra bytes after the last shader record");
+            }
             return info;
         }
     }
@@ -131,14 +153,20 @@ final class ShaderPack {
                     copyPack(in, temp);
                 }
             }
-            Info info = inspect(temp);
-            if (info.warm == 0) throw new IOException("that pack has no compute shaders to warm up");
-            Files.move(temp.toPath(), new File(data, NAME).toPath(), StandardCopyOption.REPLACE_EXISTING);
-            new File(data, DONE).delete();
-            return describe(info) + ". The warm-up starts a minute after the next start.";
+            return describe(activate(temp, data)) + ". The warm-up starts after the next start.";
         } finally {
             temp.delete();
         }
+    }
+
+    static synchronized Info activate(File verifiedStagingFile, File data) throws IOException {
+        Info info = inspect(verifiedStagingFile);
+        if (info.warm == 0) throw new IOException("that pack has no compute shaders to warm up");
+        Files.move(verifiedStagingFile.toPath(), new File(data, NAME).toPath(),
+                StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        new File(data, DONE).delete();
+        new File(verifiedStagingFile.getPath() + ".state").delete();
+        return info;
     }
 
     private static void copyPack(InputStream in, File target) throws IOException {

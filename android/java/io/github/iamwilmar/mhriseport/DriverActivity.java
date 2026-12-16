@@ -275,23 +275,28 @@ public final class DriverActivity extends Activity {
         }
     }
 
-    // Frame generation: Lossless Scaling's LSFG with the player's Lossless.dll, or the port's own generator (no DLL,
-    // any Vulkan 1.1 GPU: runtime/src/nnsdk/nvn/lsfg/motion.h). The game uses LSFG when there's a DLL and it runs on
-    // this GPU, the built-in one otherwise, or always with the fg_builtin switch (a folder in the game folder, as lsfg).
+    // Frame generation: Lossless Scaling, the built-in generator, or optional MAKO-FG with the bundled V1.24 model.
+    // fg_builtin takes priority over fg_mako; an unavailable MAKO request falls back to the built-in generator.
     private void buildLossless() {
-        header("Frame generation");
-        note("Shows about twice the game's fps (30 → 60) by making a picture between each two of the game's. With your own "
-                + "Lossless.dll (from Lossless Scaling, Steam, Windows: in the program's folder; not included with the "
-                + "app) it uses Lossless Scaling's frame generation; without it, or where that can't run, the port's own. "
-                + "Takes effect the next time the game starts.");
         File dll = losslessDll();
         File folder = gameFolder();
+        File builtin = folder != null ? new File(folder, "fg_builtin") : null;
+        File makoFlag = folder != null ? new File(folder, "fg_mako") : null;
+        boolean makoFiles = SettingsMenu.makoAvailable(this, folder);
+        header("Frame generation");
+        String makoText = makoFiles ? " The experimental MAKO-FG V1.24 model is included." : "";
+        note("Shows about twice the game's fps (30 → 60) by making a picture between each two of the game's. With your own "
+                + "Lossless.dll (from Lossless Scaling, Steam, Windows: in the program's folder; not included with the "
+                + "app) it uses Lossless Scaling's frame generation." + makoText
+                + " If neither backend is usable, the port's built-in generator is used. Takes effect the next time the game starts.");
         // (on and off in mhr.ini, like the in-game panel's row, which the game reads live)
         Ini ini = folder != null ? new Ini(folder) : null;
-        File builtin = folder != null ? new File(folder, "fg_builtin") : null;
+        boolean mako = makoFiles && makoFlag.exists() && !builtin.exists();
+        boolean builtinGenerator = (builtin != null && builtin.exists()) || (!dll.isFile() && !mako)
+                || (makoFlag != null && makoFlag.exists() && !mako);
+        String backendName = mako ? "MAKO-FG" : builtinGenerator ? "built-in" : "Lossless Scaling";
         boolean on = ini != null && ini.on("lsfg");
-        boolean own = !dll.isFile() || (builtin != null && builtin.exists());
-        entry("Frame generation", (on ? "On" : "Off") + " · " + (own ? "built-in" : "Lossless Scaling") + ". Tap to turn it "
+        entry("Frame generation", (on ? "On" : "Off") + " · " + backendName + ". Tap to turn it "
                 + (on ? "off." : "on."), on, () -> {
             if (ini == null) {
                 say("Choose the game folder first.", true);
@@ -301,15 +306,24 @@ public final class DriverActivity extends Activity {
             build();
         }, null);
 
-        if (dll.isFile()) {
-            String size = String.format(java.util.Locale.ROOT, "%.1f MB", dll.length() / 1048576.0);
-            String[] kinds = {"Lossless Scaling", "Built-in"};
-            choiceRow("Generator", kinds[own ? 1 : 0], "Lossless Scaling: sharper, heavier on the GPU (Lossless.dll "
-                    + "imported, " + size + "). Built-in: lighter, runs on any GPU.", () -> dropDown("Generator", kinds,
-                    own ? 1 : 0, k -> {
-                        if (builtin == null) return;
-                        if (k == 0) deleteTree(builtin);
-                        else if (!builtin.isDirectory() && !builtin.mkdirs()) say("Couldn't write to the game folder.", true);
+        if (dll.isFile() || makoFiles) {
+            List<String> kinds = new ArrayList<>();
+            List<Integer> backends = new ArrayList<>();
+            if (dll.isFile()) { kinds.add("Lossless Scaling"); backends.add(0); }
+            kinds.add("Built-in"); backends.add(1);
+            if (makoFiles) { kinds.add("MAKO-FG (experimental)"); backends.add(2); }
+            int current = backends.indexOf(mako ? 2 : builtinGenerator ? 1 : 0);
+            String lossless = dll.isFile() ? "Lossless Scaling: sharper, heavier on the GPU (Lossless.dll imported, "
+                    + String.format(java.util.Locale.ROOT, "%.1f MB", dll.length() / 1048576.0) + "). " : "";
+            String[] options = kinds.toArray(new String[0]);
+            String makoHelp = makoFiles ? " MAKO FG by Eugenio Segala: unmodified V1.24 model (CC BY-NC 4.0), for non-commercial research and education only." : "";
+            choiceRow("Generator", options[current], lossless + "Built-in: lighter, runs on any GPU." + makoHelp, () -> dropDown("Generator", options, current, k -> {
+                        if (builtin == null || makoFlag == null) return;
+                        deleteTree(builtin);
+                        deleteTree(makoFlag);
+                        File selected = new File(folder, backends.get(k) == 1 ? "fg_builtin" : "fg_mako");
+                        if (backends.get(k) != 0 && !selected.isDirectory() && !selected.mkdirs())
+                            say("Couldn't write to the game folder.", true);
                         build();
                     }), () -> {
                 dll.delete();
@@ -323,11 +337,12 @@ public final class DriverActivity extends Activity {
             File half = new File(folder, "lsfg_flow_50"), full = new File(folder, "lsfg_flow_100");
             int level = full.exists() ? 2 : half.exists() ? 1 : 0;
             String[] names = {"Light", "Balanced", "Sharp"};
-            String[] detail = own ? new String[] {"motion at 1/4", "motion at 1/3", "motion at 1/2"}
-                                  : new String[] {"flow 25 %", "flow 50 %", "flow 100 %"};
+            String[] detail = builtinGenerator ? new String[] {"motion at 1/4", "motion at 1/3", "motion at 1/2"}
+                                                : new String[] {"flow 25 %", "flow 50 %", "flow 100 %"};
+            String presetTarget = mako ? "MAKO-FG" : builtinGenerator ? "the generator" : "Lossless Scaling";
             String[] options = new String[3];
             for (int i = 0; i < 3; i++) options[i] = names[i] + " (" + detail[i] + ")";
-            choiceRow("Quality Preset", names[level], "How finely " + (own ? "the generator" : "Lossless Scaling")
+            choiceRow("Quality Preset", names[level], "How finely " + presetTarget
                     + " follows motion. Higher is sharper with less smearing, and heavier on the GPU (each step about "
                     + "twice the work). Applies at once.", () -> dropDown("Quality Preset", options, level, k -> {
                         deleteTree(half);

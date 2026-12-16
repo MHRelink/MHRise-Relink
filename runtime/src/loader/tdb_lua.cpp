@@ -1,4 +1,12 @@
 #include "loader/tdb_lua.h"
+#if __has_include("other_hunters_companions/native/module.h")
+#include "other_hunters_companions/native/module.h"
+#define RISE_HAS_OTHER_HUNTERS_COMPANIONS 1
+#endif
+#if __has_include("widescreen_menu_map/native/module.h")
+#include "widescreen_menu_map/native/module.h"
+#define RISE_HAS_WIDESCREEN_MENU_MAP 1
+#endif
 #include "loader/rise_touch.h"
 #include "loader/rise_hud_layout.h"
 #include "loader/rise_menu_pointer.h"
@@ -420,6 +428,7 @@ std::atomic<bool> resident_app_entries_installed{false};
 bool resident_app_entries_failed = false;
 std::vector<fs::path> pending_script_directories;
 bool resident_reload_pending = false;
+bool resident_gameplay_modules_pending = false;
 
 // Windows mods sometimes require a module with different casing from its
 // filename. Keep the ordinary Lua searcher first so exact names always win.
@@ -550,6 +559,7 @@ bool initialize_resident(const Module &main, const fs::path &directory,
   resident_app_entries_failed = false;
   pending_script_directories.clear();
   resident_reload_pending = false;
+  resident_gameplay_modules_pending = bool(resident_frame);
   auto &tdb = *resident_metadata;
   mod_lua::clear_script_errors();
   resident_vm.reset(luaL_newstate());
@@ -630,17 +640,38 @@ void mod_lua::log_message(int priority, const char *message) {
 }
 
 bool resident_scripts_pending() {
-  return !pending_script_directories.empty();
+  return resident_gameplay_modules_pending || !pending_script_directories.empty();
 }
 
 void service_resident_scripts() {
   std::lock_guard lock(mod_lua::lua_mutex());
-  if (!resident_vm || pending_script_directories.empty())
+  if (!resident_vm || !resident_scripts_pending())
     return;
   auto pending = std::move(pending_script_directories);
   pending_script_directories.clear();
   bool ok = true;
   try {
+    if (resident_gameplay_modules_pending && resident_frame) {
+      resident_gameplay_modules_pending = false;
+#ifdef RISE_HAS_OTHER_HUNTERS_COMPANIONS
+      try {
+        ok = other_hunters_companions::install(resident_vm.get()) && ok;
+      } catch (const std::exception &e) {
+        report((std::string("Other hunters/companions: ") + e.what()).c_str(),
+               true);
+        ok = false;
+      }
+#endif
+#ifdef RISE_HAS_WIDESCREEN_MENU_MAP
+      try {
+        ok = widescreen_menu_map::install(resident_vm.get()) && ok;
+      } catch (const std::exception &e) {
+        report((std::string("Widescreen menu/map: ") + e.what()).c_str(),
+               true);
+        ok = false;
+      }
+#endif
+    }
     for (const auto &directory : pending)
       ok = load_scripts(resident_vm.get(), directory, true) && ok;
   } catch (const std::exception &e) {
@@ -743,6 +774,7 @@ void on_player_update(uintptr_t context, uintptr_t manager) {
       open_live_read(resident_vm.get(), *resident_frame);
       if (!mod_lua::install_app_entries(p.main, *resident_metadata))
         throw std::runtime_error("via.Application not initialized");
+      resident_gameplay_modules_pending = true;
       add_quests(resident_vm.get(), p.script.parent_path());
       load_scripts(resident_vm.get(), p.script.parent_path() / "autorun");
       auto live = p.script.parent_path() / "live";

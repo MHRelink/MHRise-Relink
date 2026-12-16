@@ -21,6 +21,10 @@
 #include "shader_recompiler/object_pool.h"
 #include "shader_recompiler/profile.h"
 #include "shader_recompiler/runtime_info.h"
+#if __has_include("mali_numeric/translate.h")
+#include "mali_numeric/translate.h"
+#define NVN_HAS_MALI_NUMERIC_MODULE 1
+#endif
 
 namespace nvnshader {
 
@@ -523,6 +527,9 @@ bool translate(const uint8_t* code, size_t max_size, const Options& options, Tra
         runtime.convert_depth_mode = options.convert_depth_mode;
         Shader::Backend::Bindings bindings{};
         bindings.unified = base;
+#if defined(NVN_HAS_MALI_NUMERIC_MODULE)
+        mali_numeric::apply(program, env.ShaderStage(), options.precise_trig, options.finite_colors);
+#endif
         out.spirv = Shader::Backend::SPIRV::EmitSPIRV(profile, runtime, program, bindings);
         move_arrays_to_bindless_set(out);
         if (options.optimize_stages >> static_cast<uint32_t>(out.stage) & 1) {

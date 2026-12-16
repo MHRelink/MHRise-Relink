@@ -32,9 +32,15 @@ class MergeAndroidClasses {
         var merged = new TreeMap<String, ClassDef>();
         for (var definition : baseline.getClasses()) merged.put(definition.getType(), definition);
         var families = new TreeSet<String>();
+        var removable = new TreeSet<String>();
         for (int i = 3; i < args.length; ++i) {
-            var family = "Lio/github/iamwilmar/mhriseport/" + args[i];
-            if (!merged.containsKey(family + ";")) throw new IOException("Missing baseline " + family);
+            boolean mayRemove = args[i].startsWith("?");
+            boolean optional = mayRemove || args[i].startsWith("+");
+            String name = optional ? args[i].substring(1) : args[i];
+            var family = "Lio/github/iamwilmar/mhriseport/" + name;
+            if (name.isEmpty()) throw new IOException("Empty class family");
+            if (!optional && !merged.containsKey(family + ";")) throw new IOException("Missing baseline " + family);
+            if (mayRemove) removable.add(family);
             families.add(family);
         }
         merged.keySet().removeIf(type -> selected(type, families));
@@ -42,7 +48,8 @@ class MergeAndroidClasses {
         for (var definition : updated.getClasses())
             if (selected(definition.getType(), families)) merged.put(definition.getType(), definition);
         for (var family : families)
-            if (!merged.containsKey(family + ";")) throw new IOException("Missing rebuilt " + family);
+            if (!removable.contains(family) && !merged.containsKey(family + ";"))
+                throw new IOException("Missing rebuilt " + family);
         var out = Path.of(args[2]);
         Files.write(out, encode(baseline, merged.values()));
         var roundTrip = load(out);

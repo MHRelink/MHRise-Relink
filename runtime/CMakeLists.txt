@@ -114,8 +114,14 @@ if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/src/nnsdk/nvn/fsr_present.cpp" AND
   target_sources(nnsdk PRIVATE src/nnsdk/nvn/fsr_present.cpp)
   target_compile_definitions(nnsdk PRIVATE NVN_HAS_FSR_PRESENT_MODULE=1)
 endif()
+if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/src/nnsdk/nvn/astc_gpu_self_test.cpp" AND
+   EXISTS "${CMAKE_CURRENT_LIST_DIR}/src/nnsdk/nvn/astc_gpu_self_test.h")
+  target_sources(nnsdk PRIVATE src/nnsdk/nvn/astc_gpu_self_test.cpp)
+  target_compile_definitions(nnsdk PRIVATE NVN_HAS_ASTC_GPU_SELF_TEST=1)
+endif()
 target_include_directories(nnsdk PRIVATE src)
 file(GLOB OPTIONAL_MODULE_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/../modules/*/*.cpp")
+list(REMOVE_ITEM OPTIONAL_MODULE_SOURCES "${CMAKE_CURRENT_LIST_DIR}/../modules/spin_wait/spin.cpp")
 target_sources(nnsdk PRIVATE ${OPTIONAL_MODULE_SOURCES})
 target_include_directories(nnsdk PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../modules")
 # Recompilador de shaders de Eden (GPL-3): libnnsdk.so queda bajo GPL-3.
@@ -169,6 +175,9 @@ add_library(loader_core OBJECT
 )
 target_include_directories(loader_core PUBLIC src PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../modules")
 set_target_properties(loader_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/../modules/spin_wait/CMakeLists.txt")
+  add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../modules/spin_wait" optional_modules/spin_wait)
+endif()
 if(MHRISE_LUA_DEBUG)
   include(FetchContent)
   FetchContent_Declare(lua54 URL https://www.lua.org/ftp/lua-5.4.9.tar.gz
@@ -205,6 +214,14 @@ if(MHRISE_LUA_DEBUG)
     src/loader/application_lua.cpp src/loader/quest_loader.cpp src/loader/lua_frame_gc.cpp src/loader/lua_values.cpp src/loader/mod_ui.cpp src/loader/lua_data.cpp
     src/loader/lua_native_hooks.cpp src/loader/lua_explorer.cpp src/loader/native_hook.cpp src/loader/native_hook.S)
   file(GLOB sound_sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/../modules/action_sound_fx/native/*.cpp")
+  # Independent loader-side Lua additions. Removing either directory removes its
+  # source; tdb_lua's __has_include gates remove the matching registration call.
+  foreach(module other_hunters_companions widescreen_menu_map)
+    if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/../modules/${module}/native/CMakeLists.txt")
+      add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../modules/${module}/native"
+                       "optional_gameplay/${module}")
+    endif()
+  endforeach()
   if(sound_sources)
     target_compile_definitions(loader_core PUBLIC RISE_ACTION_SOUND_FX)
     target_sources(loader_core PRIVATE ${sound_sources})

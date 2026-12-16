@@ -11,7 +11,15 @@ from mod_archive_dependency import prepare as prepare_mod_archives
 
 
 RENDERER_ENTRY = "lib/arm64-v8a/libnnsdk.so"
-SETUP_CLASSES = ("SetupActivity", "DumpScanner", "SettingsMenu")
+# + allows a new required family; ? mirrors a removable module, including deletion.
+SETUP_CLASSES = (
+    "SetupActivity", "DumpScanner", "SettingsMenu", "+RiseOptionalModules", "+BugReport",
+    "+ShaderPack", "+RisePak", "+GameShaderPackBuilder", "+ShaderPackBuildDialog",
+    "?RiseShaderPackBuilderModule", "?RiseShaderPreparationModule", "?MakoFramegenAvailability",
+    "?RiseShaderWarmupModule", "?ShaderWarmupProtocol", "?RiseLanDiagnosticsModule",
+    "?LanDiagnosticsLog", "?LanDiagnosticsProbe", "?RiseOtherHuntersCompanionsModule",
+    "?RiseWidescreenMenuMapModule",
+)
 
 
 def run(*args):
@@ -33,6 +41,16 @@ def build_renderer(source, cmake, android_options, translator=None):
         f"-DRISE_SHADER_TRANSLATOR_DIR={provider}")
     run(cmake/"cmake.exe", "--build", build, "--target", "nnsdk", "--parallel", "12")
     return build/"libnnsdk.so"
+
+
+def module_assets(root):
+    result = {}
+    for module in ("mako_framegen", "wirebug_mode"):
+        assets = root / "modules" / module / "assets"
+        for path in assets.rglob("*"):
+            if path.is_file():
+                result["assets/" + path.relative_to(assets).as_posix()] = path.read_bytes()
+    return result
 
 
 def replace_entries(baseline, base, replacements, license_entries=None):
@@ -59,8 +77,10 @@ def build_dex(root, staging, platform, tools, jdk, release=False):
     classes.mkdir()
     prepare_mod_archives(staging)
     archive_jar = staging/"mod-archive.jar"
+    sources = sorted((root/"android/java").rglob("*.java"))
+    sources += sorted(path for path in (root/"modules").rglob("*.java") if "tests" not in path.parts)
     run(jdk/"javac.exe", "--release", "11", "-encoding", "UTF-8", "-cp", os.pathsep.join(map(str,(platform,archive_jar))), "-d", classes,
-        *sorted((root/"android/java").rglob("*.java")))
+        *sources)
     jar = staging/"classes.jar"
     run(jdk/"jar.exe", "cf", jar, "-C", classes, ".")
     run(jdk/"java.exe", "-cp", tools/"lib/d8.jar", "com.android.tools.r8.D8", "--min-api", "30",
@@ -149,10 +169,19 @@ def main():
                 from merge_android_classes import merge_classes
                 families = ("TouchPad",) if args.touch_panel_only else SETUP_CLASSES
                 if args.settings_update:
-                    families += ("GameActivity", "SaveFiles", "BugReport", "TextPrompt")
+                    families += ("GameActivity", "SaveFiles", "TextPrompt", "+CaptureButton", "+DriverActivity")
                 dex = build_dex(root, staging, platform, tools, jdk)
                 replacements["classes.dex"] = merge_classes(root, staging, args.baseline_apk, dex, jdk, families)
             license_entries = {"assets/licenses/" + name: data for name, data in notices().items()}
+            if args.touch_panel_only:
+                icon = root / "modules/wirebug_mode/assets/wirebug_b.png"
+                if icon.is_file():
+                    license_entries["assets/wirebug_b.png"] = icon.read_bytes()
+                action_icon = root / "modules/wirebug_mode/assets/wirebug_action.png"
+                if action_icon.is_file():
+                    license_entries["assets/wirebug_action.png"] = action_icon.read_bytes()
+            elif args.settings_update or args.setup_only:
+                license_entries.update(module_assets(root))
             replace_entries(args.baseline_apk, base, replacements, license_entries)
             sign_apk(base, tools, signer, args.keystore, target)
         return
@@ -172,6 +201,7 @@ def main():
         loader = "lib/arm64-v8a/libnier.so"
         license_entries = {"assets/licenses/" + name: data for name, data in
                            notices(vendor=args.renderer_source / "third_party", lua_deps=build / "_deps").items()}
+        license_entries.update(module_assets(root))
         with ZipFile(base, "a", ZIP_DEFLATED) as apk:
             if args.source_release:
                 apk.write(root/"android/assets/citrus_curves.bin", "assets/citrus_curves.bin")

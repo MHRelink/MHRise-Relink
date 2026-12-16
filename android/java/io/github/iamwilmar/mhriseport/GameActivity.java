@@ -240,11 +240,13 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
     protected void onCreate(Bundle state) {
         noteLastExit();  // (before the game starts and opens its log)
         RiseOptionalModules.prepareLaunch(this);
+        File gameFolder = SettingsMenu.gameFolder(this);
+        // Prepare the selected model before NativeActivity starts the renderer, even without opening settings.
+        if (gameFolder != null && new File(gameFolder, "fg_mako").exists()) SettingsMenu.makoAvailable(this, gameFolder);
         super.onCreate(state);
-        ModFiles.restoreSharedRoot(getFilesDir(), SettingsMenu.gameFolder(this));
+        ModFiles.restoreSharedRoot(getFilesDir(), gameFolder);
         // Expand into the cutout (Settings → Display): the game's window over the strip beside the camera too
-        File cutoutFolder = SettingsMenu.gameFolder(this);
-        if (cutoutFolder != null && new Ini(cutoutFolder).on("cutout")) {
+        if (gameFolder != null && new Ini(gameFolder).on("cutout")) {
             WindowManager.LayoutParams attrs = getWindow().getAttributes();
             attrs.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
             getWindow().setAttributes(attrs);

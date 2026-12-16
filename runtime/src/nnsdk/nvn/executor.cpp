@@ -44,6 +44,9 @@
 #include <unordered_map>
 
 #include "nnsdk/nvn/astc.h"
+#if defined(NVN_HAS_ASTC_GPU_SELF_TEST)
+#include "nnsdk/nvn/astc_gpu_self_test.h"
+#endif
 #include "nnsdk/nvn/bcn.h"
 #include "nnsdk/nvn/resource_access.h"
 #include "nnsdk/nvn/texture_view.h"
@@ -1288,6 +1291,9 @@ private:
     VkPipelineLayout astc_layout_ = VK_NULL_HANDLE;
     VkPipeline astc_pipeline_ = VK_NULL_HANDLE;
     bool astc_setup_done_ = false;
+#if defined(NVN_HAS_ASTC_GPU_SELF_TEST)
+    bool astc_self_test_done_ = false;
+#endif
     uint64_t prof_astc_gpu_ = 0;
     // Draw count check (count_check.h): the vertex stage with it, per stage of the game (code, control, its SPIR-V);
     // null if it didn't translate. The set layout of the count and an empty one for set 1 when there's no bindless.
@@ -4673,6 +4679,18 @@ bool Executor::astc_on_gpu() {
                 astc_pipeline_ = VK_NULL_HANDLE;
         }
         if (module) vkDestroyShaderModule(c->device, module, nullptr);
+#if defined(NVN_HAS_ASTC_GPU_SELF_TEST)
+        if (astc_pipeline_ && !astc_self_test_done_) {
+            astc_self_test_done_ = true;
+            const auto result = astc_gpu_self_test::run(c, astc_set_layout_, astc_layout_, astc_pipeline_);
+            if (result != astc_gpu_self_test::Result::Pass) {
+                if (result == astc_gpu_self_test::Result::Fail)
+                    vkDestroyPipeline(c->device, astc_pipeline_, nullptr);
+                astc_pipeline_ = VK_NULL_HANDLE;
+                NVN_LOG("ASTC GPU self-test failed; using the CPU encoder\n");
+            }
+        }
+#endif
         NVN_LOG("ASTC: big levels %s\n", astc_pipeline_ ? "encoded on the GPU at load (the CPU encoder fills the cache)"
                                                          : "encoded on the CPU (the GPU encoder didn't build)");
     }

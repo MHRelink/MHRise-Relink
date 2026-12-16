@@ -6,6 +6,8 @@ This project is licensed under GPL-3.0-or-later. It uses or includes the followi
 |---|---|---|
 | [Eden](https://git.eden-emu.dev/eden-emu/eden) | Shader recompiler (`src/shader_recompiler`, `src/common`) at commit 060026dc, kept with this project's changes in `runtime/eden` (see its README and LICENSE.txt) | GPL-3.0-or-later |
 | [lsfg-vk](https://github.com/PancakeTAS/lsfg-vk) (via Eden) | Frame-generation integration in `runtime/src/nnsdk/nvn/lsfg/` (loads the user's own `Lossless.dll`; no Lossless Scaling code or shaders are included) | GPL-3.0-or-later |
+| [Bloodframe](https://github.com/ducvd89/bloodframe) | Motion-estimation and overlay passes adapted for use with MAKO-FG, plus the SHA-256 helper in `modules/mako_framegen/` | MIT, Copyright (c) 2025 lsfg-vk and Copyright (c) 2026 Cid |
+| MAKO FG by Eugenio Segala, V1.24 | Unmodified `weights.bin` and `transport.spv` in `assets/mako/` | © 2026 Eugenio Segala, [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/); non-commercial research and educational use only |
 | [AMD FidelityFX Super Resolution 1](https://github.com/GPUOpen-Effects/FidelityFX-FSR) | Upscaling shaders (`runtime/src/nnsdk/nvn/shaders/`, compiled into `spirv.h`) | MIT, Copyright (c) 2021 Advanced Micro Devices, Inc. |
 | [Winlator Ludashi Plus](https://github.com/Strikebull12/winlator_ludashi_plus) | Picture filter presets adapted in `runtime/src/nnsdk/nvn/shaders/filters.comp` | MIT, Copyright (c) 2023 BrunoSX; license in `android/assets/licenses/winlator-filter.txt` |
 | [SPIRV-Tools](https://github.com/KhronosGroup/SPIRV-Tools) | SPIR-V optimizer, built from the copy shipped in the Android NDK | Apache-2.0 (see `runtime/recompiler/LICENSE.SPIRV-Tools`) |
@@ -64,6 +66,35 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
+
+Bloodframe license (MIT):
+
+```
+MIT License
+
+Copyright (c) 2025 lsfg-vk
+Copyright (c) 2026 Cid
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+MAKO FG by Eugenio Segala © 2026. The optional MAKO-FG module bundles the original, unmodified V1.24 model (`weights.bin` and `transport.spv`) under [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/). The X4K1000FPS training-data condition limits all use of this model to non-commercial research and education. See `assets/mako/LICENSE` in the APK for the original terms. The upstream MAKO-FG runtime is not bundled.
 
 MHGU-Relink and MHGU-XX-Relink licenses (MIT):
 

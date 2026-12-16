@@ -92,6 +92,7 @@ public:
     Stats stats();
     // Pruebas: espera a que se haya leído el fichero y escrito todo lo pendiente.
     void wait_idle();
+    bool persisted(const Key& key);
 
 private:
     void load();
