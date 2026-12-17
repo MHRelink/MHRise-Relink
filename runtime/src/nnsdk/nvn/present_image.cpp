@@ -7,6 +7,13 @@
 #include <algorithm>
 #include <cmath>
 
+#if __has_include("widescreen_fov/widescreen_fov.h")
+#include "widescreen_fov/widescreen_fov.h"
+extern "C" __attribute__((visibility("default"))) float nnsdk_widescreen_aspect() {
+    return widescreen_fov::picture();
+}
+#endif
+
 namespace nvn {
 VkRect2D picture_rect(VkExtent2D screen) {
     float aspect = 16.0f / 9.0f;
@@ -34,6 +41,10 @@ VkRect2D picture_crop(VkExtent2D source, VkRect2D crop) {
 PicturePath compose_picture(VkCommandBuffer cmd, VkImage source, VkImageView fsr_view, VkExtent2D size, VkRect2D crop,
                      VkImage target, VkFormat format, VkExtent2D extent, bool direct_fsr) {
     const auto out = picture_rect(extent);
+#if __has_include("widescreen_fov/widescreen_fov.h")
+    // Both real and generated images use this destination. Input hit tests must not publish a new shape.
+    widescreen_fov::presented(out.extent.width, out.extent.height);
+#endif
     constexpr VkImageSubresourceRange color{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     if (fsr_view && fsr::record(cmd, fsr_view, size, crop.extent, target, format, out.extent, out.offset, extent, direct_fsr))
         return PicturePath::Fsr;

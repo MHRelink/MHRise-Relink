@@ -1,5 +1,10 @@
 #include "nnsdk/nvn/lsfg/motion.h"
 
+#if NVN_LSFG_MOTION_FILTER
+#include "motion_filter/fg_median.h"
+#include "motion_filter/fg_warp.h"
+#endif
+
 #include <algorithm>
 #include <cstdio>
 
@@ -11,7 +16,7 @@ namespace nvn::lsfg {
 namespace {
 
 #if defined(HAVE_fg_luma_SPV) && defined(HAVE_fg_down_SPV) && defined(HAVE_fg_patch_SPV) && defined(HAVE_fg_densify_SPV) && \
-    defined(HAVE_fg_warp_SPV)
+    (NVN_LSFG_MOTION_FILTER || defined(HAVE_fg_warp_SPV))
 #define FG_SHADERS 1
 #else
 #define FG_SHADERS 0
@@ -134,7 +139,12 @@ bool Motion::build_pipelines(std::string* why) {
         {k_fg_down_spv, sizeof k_fg_down_spv, {S, S}},
         {k_fg_patch_spv, sizeof k_fg_patch_spv, {S, S, S, S}},
         {k_fg_densify_spv, sizeof k_fg_densify_spv, {S, S, S, S}},
+#if NVN_LSFG_MOTION_FILTER
+        {k_fg_median_spv, sizeof k_fg_median_spv, {S, S}},
+        {k_fg_hud_warp_spv, sizeof k_fg_hud_warp_spv, {T, T, T, T, S}},
+#else
         {k_fg_warp_spv, sizeof k_fg_warp_spv, {T, T, T, T, S}},
+#endif
     };
     for (int k = 0; k < kPasses; k++) {
         Pipeline& p = passes_[k];
@@ -201,6 +211,10 @@ bool Motion::build_images(std::string* why) {
         levels_++;
     }
     if (!levels_) return *why = "the picture is too small", false;
+#if NVN_LSFG_MOTION_FILTER
+    for (int w = 0; w < 2; w++)
+        add(smooth_[w], flows_[w][0].extent, kFlowFormat, kFlowFormat, kWork | VK_IMAGE_USAGE_SAMPLED_BIT);
+#endif
     // (the window's own format with a UNORM view for the shader when it's an sRGB one: the blit to the swapchain then
     // converts the made picture as it does the real one)
     add(output_, extent_, srgb ? VK_FORMAT_R8G8B8A8_SRGB : kOut, kOut,
@@ -304,8 +318,13 @@ bool Motion::build_sets(std::string* why) {
         const int a = 1 - p;
         if (!make(kLuma, &luma_set_[p]) || !make(kWarp, &warp_set_[p])) return *why = "vkAllocateDescriptorSets", false;
         write(luma_set_[p], {{&frames_[p], true}, {&lum_[p][0], false}});
+#if NVN_LSFG_MOTION_FILTER
+        write(warp_set_[p], {{&frames_[a], true}, {&frames_[p], true}, {&smooth_[0], true}, {&smooth_[1], true},
+                             {&output_, false}});
+#else
         write(warp_set_[p], {{&frames_[a], true}, {&frames_[p], true}, {&flows_[0][0], true}, {&flows_[1][0], true},
                              {&output_, false}});
+#endif
         for (int l = 0; l < levels_; l++) {
             if (l > 0) {
                 if (!make(kDown, &down_set_[p][l])) return *why = "vkAllocateDescriptorSets", false;
@@ -323,6 +342,12 @@ bool Motion::build_sets(std::string* why) {
             }
         }
     }
+#if NVN_LSFG_MOTION_FILTER
+    for (int w = 0; w < 2; w++) {
+        if (!make(kMedian, &median_set_[w])) return *why = "vkAllocateDescriptorSets", false;
+        write(median_set_[w], {{&flows_[w][0], false}, {&smooth_[w], false}});
+    }
+#endif
     for (size_t k = 0; k < writes.size(); k++) writes[k].pImageInfo = &infos[k];  // (infos no longer grows)
     vkUpdateDescriptorSets(c->device, static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
     return true;
@@ -394,12 +419,21 @@ void Motion::record_generate(VkCommandBuffer cmd, uint64_t n) const {
         for (int w = 0; w < 2; w++) dispatch(cmd, kDensify, dense_set_[p][w][l], e, grid(e), 0, 0);
         compute_barrier(cmd);
     }
+#if NVN_LSFG_MOTION_FILTER
+    for (int w = 0; w < 2; w++)
+        dispatch(cmd, kMedian, median_set_[w], smooth_[w].extent, smooth_[w].extent, 0, 0);
+    compute_barrier(cmd);
+#endif
     record_again(cmd, n);
 }
 
 // Another picture between the same pair (adaptive frame generation): the flows are there already, only the warp
 void Motion::record_again(VkCommandBuffer cmd, uint64_t n) const {
+#if NVN_LSFG_MOTION_FILTER
+    dispatch(cmd, kWarp, warp_set_[n % 2], extent_, smooth_[0].extent, finest_ >= 4 ? 0 : 1, static_cast<int>(finest_));
+#else
     dispatch(cmd, kWarp, warp_set_[n % 2], extent_, flows_[0][0].extent, finest_ >= 4 ? 0 : 1, static_cast<int>(finest_));
+#endif
 }
 
 }  // namespace nvn::lsfg

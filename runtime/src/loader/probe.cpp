@@ -1,4 +1,8 @@
 #include "loader/probe.h"
+#if __has_include("widescreen_fov/native.h")
+#include "widescreen_fov/native.h"
+#define RISE_NATIVE_CAMERA 1
+#endif
 #ifdef MHRISE_LUA_DEBUG
 #include "loader/tdb_lua.h"
 #endif
@@ -51,12 +55,15 @@ uint32_t branch(const void* from, const void* to, uint32_t opcode) {
 extern "C" void nier_on_probe(uint64_t id, uint64_t* regs, const uint64_t* stub) {
     if (id >= g_count) return;
     Probe& p = g_probes[id];
-#ifdef MHRISE_LUA_DEBUG
     if (p.player_update) {
+#ifdef RISE_NATIVE_CAMERA
+        widescreen_fov::on_update(regs[0], regs[1]);
+#endif
+#ifdef MHRISE_LUA_DEBUG
         on_player_update(regs[0], regs[1]);
+#endif
         return;
     }
-#endif
     const uint32_t n = p.hits++;
     if (n >= p.limit) return;
     char name[32] = "?";
@@ -73,6 +80,11 @@ extern "C" void nier_on_probe(uint64_t id, uint64_t* regs, const uint64_t* stub)
 }
 
 bool install(Module& mod, std::string& err, size_t player_update) {
+#ifdef RISE_NATIVE_CAMERA
+    // Share the validated PlayerManager probe even when no resident VM was started.
+    const size_t camera_update = widescreen_fov::prepare(mod);
+    if (!player_update) player_update = camera_update;
+#endif
     const char* data = getenv("NIER_DATA");
     std::ifstream in(std::string(data ? data : ".") + "/sondas");
     if (!in && !player_update) return true;

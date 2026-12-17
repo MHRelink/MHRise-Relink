@@ -20,6 +20,12 @@
 #include "nnsdk/nvn/lsfg/generator.h"
 #include "nnsdk/nvn/vk.h"
 
+#if __has_include("lsfg_gpu_timestamp/timestamp.h")
+#define NVN_LSFG_GPU_TIMESTAMP 1
+#else
+#define NVN_LSFG_GPU_TIMESTAMP 0
+#endif
+
 namespace nvn::lsfg {
 
 constexpr int kMipLevels = 7, kHistory = 3, kAlphaStages = 4, kBetaStages = 5, kBetaOutputs = 6;
@@ -104,6 +110,9 @@ private:
     bool build_descriptors(std::string* why);
     void dispatch_gamma(VkCommandBuffer cmd, int i, uint64_t n) const;
     void dispatch_delta(VkCommandBuffer cmd, int i, uint64_t n) const;
+#if NVN_LSFG_GPU_TIMESTAMP
+    void write_time(VkCommandBuffer cmd) const;
+#endif
 
     const Pipelines* pipelines_ = nullptr;
     VkExtent2D extent_{}, flow_extent_{};
@@ -117,7 +126,7 @@ private:
     VkBuffer ubo_ = VK_NULL_HANDLE;
     VkDeviceMemory ubo_memory_ = VK_NULL_HANDLE;
     VkDeviceSize ubo_stride_ = 0;
-    uint8_t* ubo_mapped_ = nullptr;  // (kept mapped: set_time rewrites the timestamps)
+    uint8_t* ubo_mapped_ = nullptr;  // Initial constants; also used by set_time without the GPU timestamp module.
     float time_ = 0.5f;
     VkSampler sampler_ = VK_NULL_HANDLE, border_sampler_ = VK_NULL_HANDLE, edge_sampler_ = VK_NULL_HANDLE;
     VkDescriptorPool pool_ = VK_NULL_HANDLE;

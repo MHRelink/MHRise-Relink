@@ -18,6 +18,12 @@ def notices(*, vendor=None, lua_deps=None):
         "SPIRV-Tools.txt": ROOT / "runtime/recompiler/LICENSE.SPIRV-Tools",
         "FFmpeg-LGPL-2.1.txt": ROOT / "android/assets/licenses/FFmpeg-LGPL-2.1.txt",
     }
+    dxbc = ROOT / "modules/lossless_dxbc/dxbc"
+    if dxbc.is_dir():
+        files["DXBC.txt"] = dxbc / "LICENSE.md"
+    sgsr = ROOT / "modules/sgsr1"
+    if sgsr.is_dir():
+        files["SGSR1.txt"] = sgsr / "LICENSE"
     if vendor is not None:
         files.update({
             "fmt.txt": vendor / "fmt/LICENSE",

@@ -3,7 +3,10 @@ package io.github.iamwilmar.mhriseport;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.StandardCopyOption;
 import java.util.Locale;
 import java.util.function.Consumer;
 import java.util.zip.ZipEntry;
@@ -55,18 +58,26 @@ final class BugReport {
         new Thread(() -> {
             File out = new File(ZIP);
             String result;
-            try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(out))) {
-                for (String name : new String[] {"log.txt", Ini.NAME, "game_settings.txt", "rutas.txt", "integer_textures.txt"})
-                    if (folder != null) add(zip, new File(folder, name), name);
-                addLanDiagnostics(zip, appFiles, includeLanDiagnostics);
-                File[] dumps = new File(DUMPS).listFiles();
-                if (dumps != null)
-                    for (File f : dumps)
-                        if (f.isFile()) add(zip, f, "frame/" + f.getName());
+            File temp = null;
+            try {
+                if (Files.isSymbolicLink(out.toPath())) throw new IOException("report destination is a symbolic link");
+                temp = File.createTempFile("mhrise-report-", ".zip", out.getParentFile());
+                try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(temp))) {
+                    for (String name : new String[] {"log.txt", Ini.NAME, "game_settings.txt", "rutas.txt", "integer_textures.txt"})
+                        if (folder != null) add(zip, new File(folder, name), name);
+                    if (folder != null) add(zip, new File(folder, "log_prev.txt"), "log_prev.txt");
+                    addLanDiagnostics(zip, appFiles, includeLanDiagnostics);
+                    File[] dumps = new File(DUMPS).listFiles();
+                    if (dumps != null)
+                        for (File f : dumps) add(zip, f, "frame/" + f.getName());
+                }
+                Files.move(temp.toPath(), out.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
                 result = String.format(Locale.ROOT, chinese ? "报告已保存到 Download/mhrise-report.zip（%.1f MB）。" : "Report saved: Download/mhrise-report.zip (%.1f MB).",
                         out.length() / 1048576.0);
             } catch (IOException e) {
                 result = (chinese ? "无法保存报告：" : "Couldn't save the report: ") + e.getMessage();
+            } finally {
+                if (temp != null) try { Files.deleteIfExists(temp.toPath()); } catch (IOException ignored) {}
             }
             done.accept(result);
         }, "Report").start();
@@ -79,10 +90,13 @@ final class BugReport {
     }
 
     private static void add(ZipOutputStream zip, File f, String name) throws IOException {
-        if (!f.isFile()) return;
-        zip.putNextEntry(new ZipEntry(name));
-        Files.copy(f.toPath(), zip);
-        zip.closeEntry();
+        if (!Files.isRegularFile(f.toPath(), LinkOption.NOFOLLOW_LINKS)) return;
+        try (InputStream in = Files.newInputStream(f.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            zip.putNextEntry(new ZipEntry(name));
+            byte[] buffer = new byte[8192];
+            for (int count; (count = in.read(buffer)) != -1;) zip.write(buffer, 0, count);
+            zip.closeEntry();
+        }
     }
 
     private static void clearDir(File dir) {

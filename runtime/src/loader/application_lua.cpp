@@ -1,4 +1,5 @@
 #include "loader/application_lua.h"
+#include "loader/application_entries.h"
 #include "nnsdk/game_profile.h"
 #include "loader/lua_mod_hooks.h"
 #include "loader/lua_frame_gc.h"
@@ -13,6 +14,9 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#if __has_include("widescreen_fov/native.h")
+#define RISE_NATIVE_CAMERA 1
+#endif
 
 namespace mod_lua {
 namespace {
@@ -24,6 +28,9 @@ struct Entry {
   Fn original{};
   bool observed = false;
   bool before = false, after = false;
+#ifdef RISE_NATIVE_CAMERA
+  void (*native_after)() = nullptr;
+#endif
 };
 constexpr size_t slot_count = 269;
 std::array<Entry, slot_count> entries;
@@ -147,8 +154,11 @@ void dispatch_index(size_t index, void *instance) {
   std::lock_guard lock(mutex);
   auto *L = active.load();
   if (entries[index].after) fire(L, Phase::After, index);
+#ifdef RISE_NATIVE_CAMERA
+  if (entries[index].native_after) entries[index].native_after();
+#endif
   if (int(index) == end_rendering && L && frame_gc) frame_gc->end_frame(L);
-  if (int(index) == begin_rendering)
+  if (int(index) == begin_rendering && L)
     service_ui_frame();
 }
 template <size_t Index> void dispatch(void *instance) {
@@ -266,72 +276,15 @@ bool install_app_entries(const Module &m, rise::Tdb &db) {
                 "Application frame hooks are unavailable for this game profile");
     return false;
   }
-  const auto &layout = profile->application_entries;
-  if (!m.base || layout.app_pointer > m.size ||
-      sizeof(uintptr_t) > m.size - layout.app_pointer)
-    throw std::runtime_error("Invalid via.Application pointer offset");
-  uintptr_t app = *reinterpret_cast<const uintptr_t *>(m.addr(layout.app_pointer));
-  for (uint8_t level = 1; level < layout.pointer_dereferences; ++level) {
-    if (!app)
-      return false;
-    if (app % alignof(uintptr_t))
-      throw std::runtime_error("Unaligned via.Application pointer");
-    app = *reinterpret_cast<const uintptr_t *>(app);
+  application_entries::Table table;
+  if (!application_entries::resolve(m, db, table)) return false;
+  static_assert(entries.size() == table.rows.size());
+  for (size_t i = 0; i < entries.size(); ++i) {
+    const auto &row = table.rows[i];
+    entries[i] = {row.name, row.slot, row.original};
   }
-  if (!app)
-    return false;
-  if (app % alignof(uintptr_t))
-    throw std::runtime_error("Unaligned via.Application pointer");
-  auto ro = m.addr(m.seg_off[1]), end = ro + m.seg_size[1];
-  auto type = db.find("via.ModuleEntry");
-  auto [first, count] = db.field_range(type);
-  std::array<Entry, slot_count> found;
-  for (size_t i = 0; i < slot_count; ++i) {
-    auto row = app + 0x8e0 + 0xd0 * i;
-    auto str = *reinterpret_cast<const uintptr_t *>(row);
-    auto priority = *reinterpret_cast<const uint16_t *>(row + 8);
-    auto slot = reinterpret_cast<Fn *>(row - 16);
-    auto address = reinterpret_cast<uintptr_t>(*slot);
-    if (priority + 1 >= count || str < ro || str >= end ||
-        address < m.addr(0) || address >= m.addr(m.seg_size[0]) || address % 4)
-      throw std::runtime_error("Invalid via.Application entry");
-    auto expected = db.field(first + priority + 1, type).name;
-    if (expected.size() + 1 > end - str ||
-        memcmp(reinterpret_cast<const void *>(str), expected.data(),
-               expected.size() + 1))
-      throw std::runtime_error("via.ModuleEntry name and priority disagree");
-    found[i] = {expected, slot, *slot};
-  }
-  int begin = -1, end_entry = -1;
-  for (size_t i = 0; i < found.size(); ++i) {
-    if (found[i].name == "BeginRendering") {
-      if (begin >= 0)
-        throw std::runtime_error("Duplicate BeginRendering entries");
-      begin = static_cast<int>(i);
-    } else if (found[i].name == "EndRendering") {
-      if (end_entry >= 0)
-        throw std::runtime_error("Duplicate EndRendering entries");
-      end_entry = static_cast<int>(i);
-    }
-  }
-  if (begin < 0 || (layout.end_rendering && end_entry < 0))
-    throw std::runtime_error("Missing game frame entries");
-  auto verify_target = [&](int index, uint32_t offset, const char *name) {
-    if (!offset)
-      return;
-    const uint64_t text_end = uint64_t{m.seg_off[0]} + m.seg_size[0];
-    if (offset % 4 || offset < m.seg_off[0] ||
-        uint64_t{offset} + 4 > text_end ||
-        found[index].original != reinterpret_cast<Fn>(m.addr(offset)))
-      throw std::runtime_error(std::string("Unexpected ") + name +
-                               " entry for " + profile->id);
-  };
-  verify_target(begin, layout.begin_rendering, "BeginRendering");
-  if (end_entry >= 0)
-    verify_target(end_entry, layout.end_rendering, "EndRendering");
-  entries = found;
-  begin_rendering = begin;
-  end_rendering = end_entry;
+  begin_rendering = table.begin;
+  end_rendering = table.end;
   observe(begin_rendering);
   if (end_rendering >= 0) {
     observe(end_rendering);
@@ -345,4 +298,16 @@ bool install_app_entries(const Module &m, rise::Tdb &db) {
       "via.Application: 269 named entries verified against via.ModuleEntry");
   return true;
 }
+#ifdef RISE_NATIVE_CAMERA
+// Keep a single owner of each application slot, including when JP attached
+// from present first. Resetting a script state only resets the Lua observers.
+bool observe_native_after(std::string_view name, void (*callback)()) {
+  std::lock_guard lock(mutex);
+  const int i = entry_index(name);
+  if (!attached || i < 0) return false;
+  entries[i].native_after = callback;
+  observe(i);
+  return true;
+}
+#endif
 } // namespace mod_lua

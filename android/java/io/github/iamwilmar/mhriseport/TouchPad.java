@@ -24,7 +24,8 @@ import io.github.iamwilmar.mhriseport.Controls.Ctl;
 @SuppressLint("ViewConstructor")
 final class TouchPad extends View {
     interface Host {
-        void send(long buttons, int sticksOn, float lx, float ly, float rx, float ry);
+        void send(long buttons, int sticksOn, int cameraAxes, float lx, float ly, float rx, float ry);
+        int cameraSwipe(float dx, float dy, boolean eligible);
         int gameTouchState();
         boolean radialGeometry(float[] out);
         void hudPosition(int part, float x, float y);
@@ -201,7 +202,8 @@ final class TouchPad extends View {
         long mask;        // los botones que pulsa ahora
         int dirs;         // la cruceta: los brazos
         float dx, dy;     // en edición: la distancia del dedo al centro del control
-        boolean camera;   // a swipe on the game: it moves the right stick
+        boolean camera;   // a swipe on the game: it moves the right stick or the player camera
+        int cameraAxes;
         final RiseDshGesture gesture = new RiseDshGesture();
         float lastX, lastY;
         long lastT;
@@ -275,6 +277,10 @@ final class TouchPad extends View {
             if (sceneChanged) host.buttonRemoved(); // Republish this scene's controller mappings too.
             invalidate();
         }
+        pollRadialGeometry();
+    }
+
+    private void pollRadialGeometry() {
         radialVisible = host.radialGeometry(radialGeometry);
         if (radialVisible) refreshRadialViewport();
     }
@@ -683,7 +689,8 @@ final class TouchPad extends View {
                     f.y = e.getY(i);
                     if (Math.hypot(f.x - f.x0, f.y - f.y0) > getHeight() * 0.025f) f.moved = true;
                     if (f.radial) {
-                        cfg.optional().radialTouchMove(f.id, radialX(f.x), radialY(f.y));
+                        // Keep a stationary icon press neutral until lift, even if another finger moves.
+                        if (f.moved) cfg.optional().radialTouchMove(f.id, radialX(f.x), radialY(f.y));
                         continue;
                     }
                     if (f.itemBar) {
@@ -712,22 +719,13 @@ final class TouchPad extends View {
                         }
                     } else if (f.camera) {
                         swipe(f, e.getEventTime());
-                    } else if (f.buttonCameraCandidate && buttonHeld()
-                            && buttonCameraSwipe.move(f.id, f.x, f.y)) {
+                    } else if ((f.buttonCameraCandidate && buttonHeld() && buttonCameraSwipe.move(f.id, f.x, f.y))
+                            || (f.ctl == null && cfg.cameraSwipe && f.gesture.cameraEligible() && f.gesture.moved()
+                            && (gameState & (RiseGameState.MENU | RiseGameState.ITEM_POUCH)) == 0)) {
                         if (f.hud) host.touchPoint(MotionEvent.ACTION_CANCEL, f.x, f.y, timeNs, getWidth(), getHeight());
                         f.hud = false;
                         f.gesture.cancel();
-                        f.camera = true;
-                        f.lastX = f.x0;
-                        f.lastY = f.y0;
-                        f.lastT = f.down;
-                        swipe(f, e.getEventTime());
-                    } else if (!editing && f.ctl == null && cfg.cameraSwipe && f.gesture.cameraEligible()
-                            && f.gesture.moved()
-                            && (gameState & (RiseGameState.MENU | RiseGameState.ITEM_POUCH)) == 0) {
-                        if (f.hud) host.touchPoint(MotionEvent.ACTION_CANCEL, f.x, f.y, timeNs, getWidth(), getHeight());
-                        f.hud = false;
-                        f.gesture.cancel();
+                        if (startRadialSwipe(f, e.getEventTime())) continue;
                         f.camera = true;
                         f.lastX = f.x0;
                         f.lastY = f.y0;
@@ -735,8 +733,6 @@ final class TouchPad extends View {
                         swipe(f, e.getEventTime());
                     } else if (f.hud) {
                         host.touchPoint(MotionEvent.ACTION_MOVE, f.x, f.y, timeNs, getWidth(), getHeight());
-                    } else if (f.camera) {
-                        swipe(f, e.getEventTime());
                     } else if (f.ctl != null) {
                         move(f);
                     }
@@ -756,7 +752,7 @@ final class TouchPad extends View {
                                 e.getRawX(i), e.getRawY(i));
                         f.modWindow = false;
                     } else if (f.radial) {
-                        cfg.optional().radialTouchUp(f.id, radialX(e.getX(i)), radialY(e.getY(i)), e.getEventTime());
+                        cfg.optional().radialTouchUp(f.id, radialX(e.getX(i)), radialY(e.getY(i)), SystemClock.uptimeMillis());
                         f.radial = false;
                     } else if (f.itemBar) {
                         cfg.optional().itemBarTouchUp(f.id, e.getX(i), e.getY(i), SystemClock.uptimeMillis(), all);
@@ -843,22 +839,58 @@ final class TouchPad extends View {
             rx = ry = 0;
             f.camera = false;
         }
+        f.cameraAxes = 0;
+        boolean cameraStillHeld = false;
+        for (Finger other : fingers)
+            if (other.id >= 0 && other.camera) { cameraStillHeld = true; break; }
+        if (!cameraStillHeld) host.cameraSwipe(0, 0, false);
         buttonCameraSwipe.up(f.id);
         f.buttonCameraCandidate = false;
     }
 
-    // Full stick for a drag of about half the screen's height a second (at 100 %), smoothed over a few events
+    private boolean startRadialSwipe(Finger f, long now) {
+        if (f.ctl != null || !cfg.touchOn || !buttonHeld(Controls.L) || pressed(Ctl.RSTICK)
+                || cfg.optional().radialTouchActive()) return false;
+        if (!radialVisible) pollRadialGeometry(); // L can open the ring between DOWN and the first drag.
+        if (!radialVisible) return false;
+        // Anchor the ring at the blank touch once. Never replay an existing camera drag when L appears.
+        float[] ring = radialGeometry.clone();
+        ring[0] = radialX(f.x0);
+        ring[1] = radialY(f.y0);
+        if (!cfg.optional().radialTouchDown(f.id, ring[0], ring[1], ring, now)) return false;
+        releaseButtonCamera(f);
+        f.radial = true;
+        cfg.optional().radialTouchMove(f.id, radialX(f.x), radialY(f.y));
+        return true;
+    }
+
+    // Keep the legacy smoothed stick per unlearned axis; a learned player-camera axis consumes normalized distance.
     private void swipe(Finger f, long timeMs) {
+        float height = getHeight();
+        if (height <= 0) { f.cameraAxes = 0; return; }
+        float mx = f.x - f.lastX, my = f.y - f.lastY;
+        float speed = cfg.swipeSpeed / 100f;
+        f.cameraAxes = host.cameraSwipe(mx / height * speed, my / height * speed, directCameraAllowed()) & 3;
         float dt = Math.max(timeMs - f.lastT, 4) / 1000f;
-        float gain = 2.0f * cfg.swipeSpeed / 100f / getHeight();
-        float vx = clamp((f.x - f.lastX) / dt * gain, -1, 1), vy = clamp((f.y - f.lastY) / dt * gain, -1, 1);
-        rx = rx * 0.4f + vx * 0.6f;
-        ry = ry * 0.4f + vy * 0.6f;
+        float gain = 2.0f * speed / height;
+        float vx = clamp(mx / dt * gain, -1, 1), vy = clamp(my / dt * gain, -1, 1);
+        if ((f.cameraAxes & 1) == 0) rx = rx * 0.4f + vx * 0.6f; else rx = 0;
+        if ((f.cameraAxes & 2) == 0) ry = ry * 0.4f + vy * 0.6f; else ry = 0;
         f.lastX = f.x;
         f.lastY = f.y;
         f.lastT = timeMs;
         removeCallbacks(cameraStop);
         postDelayed(cameraStop, 70);
+    }
+
+    private boolean directCameraAllowed() {
+        return directCameraAllowed(buttonHeld(Controls.L), pressed(Ctl.RSTICK));
+    }
+
+    private boolean directCameraAllowed(boolean lHeld, boolean manualRight) {
+        return !editing && !lHeld && !manualRight && !radialVisible && !cfg.optional().radialTouchActive()
+                && (gameState & (RiseGameState.MENU | RiseGameState.ITEM_POUCH | RiseGameState.LOADING)) == 0
+                && (gameState & (RiseGameState.HUNT_HUD | RiseGameState.VILLAGE)) != 0;
     }
 
     private void press(Finger f, boolean first) {
@@ -870,10 +902,7 @@ final class TouchPad extends View {
                     f.mask = 0;
                     return;
                 }
-        if (c == Ctl.LSTICK || c == Ctl.RSTICK) {
-            stickTo(f);
-            return;
-        }
+        if (Controls.isStick(c)) return;
         if (c == Ctl.DPAD) {
             int was = f.dirs;
             f.dirs = dpadDirs(f);
@@ -900,10 +929,7 @@ final class TouchPad extends View {
 
     private void move(Finger f) {
         Ctl c = f.ctl;
-        if (c == Ctl.LSTICK || c == Ctl.RSTICK) {
-            stickTo(f);
-            return;
-        }
+        if (Controls.isStick(c)) return;
         if (c == Ctl.DPAD) {
             Ctl under = cfg.slide ? hit(f.x, f.y) : Ctl.DPAD;
             if (under == Ctl.DPAD || under == null || !isButton(under)) {
@@ -1073,21 +1099,34 @@ final class TouchPad extends View {
             long gesture = f.gesture.buttons(now);
             if ((gesture & Controls.A) != 0 && cfg.optional().screenGestureAEnabled(gameState)) interaction |= Controls.A;
             buttons |= gesture & ~Controls.A;
-            if (f.ctl == Ctl.LSTICK) on |= 1;
-            if (f.ctl == Ctl.RSTICK) on |= 2;
+            if (Controls.isStick(f.ctl)) {
+                // Merge manual input after every swipe and its delayed return to center.
+                stickTo(f);
+                on |= f.ctl == Ctl.LSTICK ? 1 : 2;
+            }
         }
-        for (Finger f : fingers)
-            if (f.id >= 0 && f.camera && !editing) on |= 2;
+        int cameraAxes = 0;
+        boolean directAllowed = directCameraAllowed((buttons & Controls.L) != 0, (on & 2) != 0);
+        for (Finger f : fingers) {
+            if (f.id >= 0 && f.camera && !editing) {
+                on |= 2;
+                f.cameraAxes = host.cameraSwipe(0, 0, directAllowed) & 3;
+                cameraAxes |= f.cameraAxes;
+            }
+        }
         buttons |= cfg.optional().interactionButtons(interaction, gameState, now);
         buttons |= cfg.optional().rideButtons(inputActive && !editing && rideHeld, gameState);
         if (on == 0 && (rx != 0 || ry != 0)) on |= 2;  // (the last swipe's stick going back to the middle)
         sticksOn = on;
         float rightX = rx, rightY = ry;
         if (cfg.optional().radialTouchActive()) {
+            cameraAxes = 0;
             buttons |= cfg.optional().radialTouchButtons();
             on |= 2;
             rightX = cfg.optional().radialTouchX(); rightY = cfg.optional().radialTouchY();
         }
+        if ((cameraAxes & 1) != 0) rightX = 0;
+        if ((cameraAxes & 2) != 0) rightY = 0;
         long stickAssist = cfg.optional().stickButtons(inputActive && !editing, gameState, (on & 1) != 0, lx, ly, buttons);
         buttons |= stickAssist;
         long manualButtons = buttons;
@@ -1095,7 +1134,7 @@ final class TouchPad extends View {
                 (gameState & RiseGameState.CAN_RUN) != 0, (on & 1) != 0, lx, ly, buttons);
         buttons |= cfg.optional().runButtons(inputActive && !editing && stickAssist == 0, gameState, (on & 1) != 0, lx, ly, manualButtons);
         if (output.changed(buttons, on, lx, ly, rightX, rightY)) {
-            host.send(buttons, on, lx, -ly, rightX, -rightY);  // (al juego, hacia arriba positivo)
+            host.send(buttons, on, cameraAxes, lx, -ly, rightX, -rightY);  // (al juego, hacia arriba positivo)
         }
         removeCallbacks(assistPoll);
         if (inputActive && isAttachedToWindow())
@@ -1193,6 +1232,7 @@ final class TouchPad extends View {
 
     // Suelta todo (al abrir el menú o al irse la app a segundo plano)
     void releaseAll() {
+        host.cameraSwipe(0, 0, false);
         for (Finger f : fingers) {
             if (f.modWindow) {
                 host.modTouch(MotionEvent.ACTION_CANCEL, f.id, 0, 0);
@@ -1206,6 +1246,7 @@ final class TouchPad extends View {
             f.radial = false;
             f.itemBar = false;
             f.camera = false;
+            f.cameraAxes = 0;
             f.buttonCameraCandidate = false;
             f.gesture.cancel();
             f.wheelOwner = null;

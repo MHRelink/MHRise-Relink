@@ -7,6 +7,11 @@
 #define NVN_HAS_FSR_PRESENT 1
 #endif
 
+#if __has_include("sgsr1/sgsr1.h")
+#include "sgsr1/sgsr1.h"
+#define NVN_HAS_SGSR1_MODULE 1
+#endif
+
 #include <cmath>
 #include <cstring>
 
@@ -46,7 +51,13 @@ public:
     }
     bool record(VkCommandBuffer cmd, VkImageView src, VkExtent2D in, VkExtent2D viewport, VkImage dst, VkFormat format,
                 VkExtent2D out, VkOffset2D at, VkExtent2D screen, bool direct_present) {
-        if (failed_ || !src || NVN_FLAG("no_fsr") || !setup()) return false;
+        if (!src) return false;
+#if defined(NVN_HAS_SGSR1_MODULE)
+        if (direct_present && NVN_FLAG("sgsr") &&
+            sgsr1::record(cmd, src, in, viewport, dst, format, out, at, screen))
+            return true;
+#endif
+        if (NVN_FLAG("no_fsr") || failed_ || !setup()) return false;
         bool direct = false;
 #if defined(NVN_HAS_FSR_PRESENT)
         if (direct_present && (format == VK_FORMAT_R8G8B8A8_UNORM || format == VK_FORMAT_B8G8R8A8_UNORM))
@@ -290,6 +301,9 @@ bool record(VkCommandBuffer cmd, VkImageView src, VkExtent2D src_extent, VkExten
 void forget_swapchain() {
 #if defined(NVN_HAS_FSR_PRESENT)
     fsr_present::forget_swapchain();
+#endif
+#if defined(NVN_HAS_SGSR1_MODULE)
+    sgsr1::forget_swapchain();
 #endif
 }
 

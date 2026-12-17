@@ -36,6 +36,11 @@
 #include "thermal_hud/thermal_hud.h"
 #endif
 
+#if __has_include("hud_shader_brief/visibility.h")
+#include "hud_shader_brief/visibility.h"
+#define NVN_HAS_SHADER_BRIEF 1
+#endif
+
 namespace nvn::hud {
 struct Buffer {
     VkDevice device;
@@ -161,8 +166,13 @@ public:
         if (failed_) return;
         const bool bgra = format == VK_FORMAT_B8G8R8A8_UNORM || format == VK_FORMAT_B8G8R8A8_SRGB;
         if (!bgra && format != VK_FORMAT_R8G8B8A8_UNORM && format != VK_FORMAT_R8G8B8A8_SRGB) return;
+        const int pending = std::max(g_building.load(std::memory_order_relaxed), 0);
+        bool shaders = !NVN_FLAG("no_hud_shaders");
+#ifdef NVN_HAS_SHADER_BRIEF
+        shaders = shaders && shader_visibility_.visible(pending, now);
+#endif
         bool stats = !NVN_FLAG("no_hud_frametime") || !NVN_FLAG("no_hud_cpu") || !NVN_FLAG("no_hud_gpu") ||
-                     !NVN_FLAG("no_hud_ram") || !NVN_FLAG("no_hud_shaders");
+                     !NVN_FLAG("no_hud_ram") || shaders;
 #if __has_include("thermal_hud/thermal_hud.h")
         stats = stats || thermal_hud::enabled();
 #endif
@@ -175,7 +185,7 @@ public:
                 sample(now);
                 Buffer& b = *uploads.counter;
                 uint32_t bw = 0, bh = 0;
-                draw_stats(reinterpret_cast<Rgba*>(b.data), bgra, &bw, &bh);
+                draw_stats(reinterpret_cast<Rgba*>(b.data), bgra, &bw, &bh, shaders ? pending : -1);
                 VkBufferImageCopy region{};
                 region.bufferRowLength = kStatsW;
                 region.bufferImageHeight = kStatsH;
@@ -569,7 +579,7 @@ private:
         }
     }
     // The box: the FPS (in its colour) and each line that's on. bw, bh: the part of the buffer drawn.
-    void draw_stats(Rgba* px, bool bgra, uint32_t* bw, uint32_t* bh) {
+    void draw_stats(Rgba* px, bool bgra, uint32_t* bw, uint32_t* bh, int building) {
         if (last_real_ - text_at_ > 250000000 || !text_at_) {
             text_at_ = last_real_;
             shown_ = static_cast<int>(reals_.size() + generated_.size());
@@ -613,9 +623,8 @@ private:
             ++n;
         }
 #endif
-        if (!NVN_FLAG("no_hud_shaders")) {
-            const int building = g_building.load(std::memory_order_relaxed);
-            snprintf(lines[n].text, sizeof lines[n].text, "SHADERS %d", std::max(building, 0));
+        if (building >= 0) {
+            snprintf(lines[n].text, sizeof lines[n].text, "SHADERS %d", building);
             lines[n++].color = building > 0 ? kWarn : kDim;
         }
 #if __has_include("power_hud/power_hud.h")
@@ -693,9 +702,10 @@ private:
         const int target = generated_.empty() ? 30 : 60;
         const Rgba color = shown_ >= target - 1 ? kGood : shown_ >= target * 5 / 6 ? kWarn : kBad;
         char line[8];
-        snprintf(line, sizeof line, "%d", std::min(shown_, 99));
-        const int width = static_cast<int>(strlen(line)) * 6 * 3 - 3;
-        text((static_cast<int>(kW) - width) / 2, 3, 3, line, color);
+        snprintf(line, sizeof line, "%d", std::min(shown_, 999));
+        const int scale = shown_ >= 100 ? 2 : 3;
+        const int width = (static_cast<int>(strlen(line)) * 6 - 1) * scale;
+        text((static_cast<int>(kW) - width) / 2, (static_cast<int>(kH) - 7 * scale + 1) / 2, scale, line, color);
     }
 
     std::shared_ptr<Buffer> panel_;
@@ -722,6 +732,9 @@ private:
     std::deque<double> intervals_;          // ms entre frames reales (para el 1 % más lento, si vuelve a hacer falta)
     std::deque<int64_t> reals_, generated_;  // en el último segundo
     int64_t last_real_ = 0, text_at_ = 0;
+#ifdef NVN_HAS_SHADER_BRIEF
+    ShaderVisibility shader_visibility_;
+#endif
     int shown_ = 0;
 };
 

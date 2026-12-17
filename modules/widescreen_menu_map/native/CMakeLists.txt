@@ -1,0 +1,8 @@
+set(screens "${CMAKE_CURRENT_LIST_DIR}/../fit_wide_screens.lua")
+set(map "${CMAKE_CURRENT_LIST_DIR}/../fix_wide_map.lua")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${screens}" "${map}")
+file(READ "${screens}" SCREENS_LUA)
+file(READ "${map}" MAP_LUA)
+configure_file(embedded.h.in "${CMAKE_CURRENT_BINARY_DIR}/widescreen_menu_map_embedded.h" @ONLY)
+target_sources(loader_core PRIVATE "${CMAKE_CURRENT_LIST_DIR}/module.cpp")
+target_include_directories(loader_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")

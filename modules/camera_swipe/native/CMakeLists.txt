@@ -1,0 +1,7 @@
+set(script "${CMAKE_CURRENT_LIST_DIR}/../camera_swipe.lua")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${script}")
+file(READ "${script}" CAMERA_SWIPE_LUA)
+configure_file(embedded.h.in "${CMAKE_CURRENT_BINARY_DIR}/camera_swipe_embedded.h" @ONLY)
+target_sources(loader_core PRIVATE "${CMAKE_CURRENT_LIST_DIR}/module.cpp" "${CMAKE_CURRENT_LIST_DIR}/transport.cpp")
+target_include_directories(loader_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_compile_definitions(loader_core PUBLIC RISE_CAMERA_SWIPE)

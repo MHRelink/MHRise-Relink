@@ -16,10 +16,12 @@ final class PcModConversion {
     static final class Result {
         final Map<String, File> files;
         final String description;
+        final String leftOutReport;
 
-        Result(Map<String, File> files, String description) {
+        Result(Map<String, File> files, String description, String leftOutReport) {
             this.files = files;
             this.description = description;
+            this.leftOutReport = leftOutReport;
         }
     }
 
@@ -35,9 +37,9 @@ final class PcModConversion {
         try {
             type = Class.forName(IMPLEMENTATION, false, PcModConversion.class.getClassLoader());
         } catch (ClassNotFoundException removed) {
-            if (!pcPaks.isEmpty() || files.keySet().stream().anyMatch(path -> PC_RESOURCE.matcher(path.replace('\\', '/')).matches()))
+            if (!pcPaks.isEmpty() || files.keySet().stream().anyMatch(path -> PC_RESOURCE.matcher(path.replace('\\', '/')).find()))
                 throw new IOException("PC MOD conversion module is missing");
-            return new Result(files, null);
+            return new Result(files, null, null);
         }
         try {
             Method method = type.getDeclaredMethod("convert", Map.class, List.class, File.class, File.class, File.class);

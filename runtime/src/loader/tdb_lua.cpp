@@ -3,9 +3,20 @@
 #include "other_hunters_companions/native/module.h"
 #define RISE_HAS_OTHER_HUNTERS_COMPANIONS 1
 #endif
+#if __has_include("widescreen_fov/camera.h")
+#include "widescreen_fov/camera.h"
+#define RISE_HAS_WIDESCREEN_FOV 1
+#endif
 #if __has_include("widescreen_menu_map/native/module.h")
 #include "widescreen_menu_map/native/module.h"
 #define RISE_HAS_WIDESCREEN_MENU_MAP 1
+#endif
+#if __has_include("quest_icon_mappings/native/module.h")
+#include "quest_icon_mappings/native/module.h"
+#define RISE_HAS_QUEST_ICON_MAPPINGS 1
+#endif
+#ifdef RISE_CAMERA_SWIPE
+#include "camera_swipe/native/module.h"
 #endif
 #include "loader/rise_touch.h"
 #include "loader/rise_hud_layout.h"
@@ -662,11 +673,37 @@ void service_resident_scripts() {
         ok = false;
       }
 #endif
+#ifdef RISE_HAS_WIDESCREEN_FOV
+      try {
+        ok = widescreen_fov::install(resident_vm.get(), resident_frame->main.build_id) && ok;
+      } catch (const std::exception &e) {
+        report((std::string("Widescreen camera: ") + e.what()).c_str(), true);
+        ok = false;
+      }
+#endif
 #ifdef RISE_HAS_WIDESCREEN_MENU_MAP
       try {
         ok = widescreen_menu_map::install(resident_vm.get()) && ok;
       } catch (const std::exception &e) {
         report((std::string("Widescreen menu/map: ") + e.what()).c_str(),
+               true);
+        ok = false;
+      }
+#endif
+#ifdef RISE_CAMERA_SWIPE
+      try {
+        ok = camera_swipe::install(resident_vm.get(), resident_frame->main.build_id) && ok;
+      } catch (const std::exception &e) {
+        report((std::string("Camera swipe: ") + e.what()).c_str(), true);
+        ok = false;
+      }
+#endif
+#ifdef RISE_HAS_QUEST_ICON_MAPPINGS
+      try {
+        if (player_probe)
+          ok = quest_icon_mappings::install(resident_vm.get(), player_probe->script.parent_path()) && ok;
+      } catch (const std::exception &e) {
+        report((std::string("Quest icon mappings: ") + e.what()).c_str(),
                true);
         ok = false;
       }
@@ -759,6 +796,7 @@ void poll_player_request() {
     player_probe->pending.fetch_or(8);
 }
 void on_player_update(uintptr_t context, uintptr_t manager) {
+  if (!player_probe) return;
   auto &p = *player_probe;
   static std::once_flag attach;
   std::call_once(attach, [&] {

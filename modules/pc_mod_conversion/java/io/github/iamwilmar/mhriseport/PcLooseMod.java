@@ -17,8 +17,34 @@ final class PcLooseMod {
     private static final Pattern RSZ = Pattern.compile(".*\\.(?:pfb\\.17|user\\.2|scn\\.20|rcol\\.20)$");
     static int updated;  // files of the last convert() whose class CRCs were put to the Switch game's
     static int unmatched;  // classes in them the Switch game's files nearby don't have
+    static final Map<String, Integer> unconverted = new TreeMap<>();
+    static final List<String> failed = new ArrayList<>();
+
+    static String unconvertedNote() {
+        String fail = failed.isEmpty() ? "" : " (" + failed.size() + " file"
+                + (failed.size() == 1 ? "" : "s") + " failed to convert and left out, e.g. " + failed.get(0) + ")";
+        if (unconverted.isEmpty()) return fail;
+        int count = 0;
+        List<String> kinds = new ArrayList<>();
+        for (Map.Entry<String, Integer> entry : unconverted.entrySet()) {
+            count += entry.getValue();
+            kinds.add(entry.getKey() + " ×" + entry.getValue());
+        }
+        return " (" + count + " file" + (count == 1 ? "" : "s") + " left out, no converter for them yet: "
+                + String.join(", ", kinds) + ")" + fail;
+    }
+
+    static String leftOutReport() {
+        if (unconverted.isEmpty() && failed.isEmpty()) return null;
+        StringBuilder report = new StringBuilder("Files of this mod left out when it was added:\n\n");
+        for (Map.Entry<String, Integer> entry : unconverted.entrySet())
+            report.append("no converter yet: ").append(entry.getKey()).append(" x").append(entry.getValue()).append('\n');
+        for (String file : failed) report.append("failed: ").append(file).append('\n');
+        return report.toString();
+    }
 
     static Map<String, File> select(Map<String, File> files) throws IOException {
+        unconverted.clear();
         String root = null;
         Map<String, File> selected = new TreeMap<>();
         Map<String, String> alternates = new LinkedHashMap<>();
@@ -37,19 +63,27 @@ final class PcLooseMod {
             String rel = m.group(2).toLowerCase(Locale.ROOT);
             if (rel.endsWith(".txt") || rel.endsWith(".md") || rel.endsWith("/.ds_store") || rel.equals(".ds_store"))
                 continue;
-            // Author-provided alternates keep their non-game names and cannot shadow the active file.
-            String active = rel.replaceFirst("(\\.(?:user\\.2|mdf2\\.23|chain\\.48))(?:-[^/]+|\\.bak)$", "$1")
+            // Alternate names stay out unless the game's own version is present too.
+            String active = rel.replaceFirst("(\\.[a-z0-9]+\\.[0-9]+(?:\\.x64)?)(?:-[^/]+|\\.bak)$", "$1")
                                     .replaceFirst("(\\.(?:mdf2|chain)) ?- ?[^/]+(\\.(?:23|48))$", "$1$2")
+                                    .replaceFirst("(\\.[a-z0-9]+) +- ?[^/.]+(\\.[0-9]+)$", "$1$2")
+                                    .replaceFirst(" +- +[^/.]+(\\.[a-z0-9]+\\.[0-9]+)$", "$1")
                                     .replaceFirst("(^|/)bak-([^/]+)$", "$1$2");
             if (!active.equals(rel)) {
                 alternates.put(rel, active);
                 continue;
             }
-            if (!SHARED.matcher(rel).matches() && !rel.endsWith(".tex.28") && !rel.endsWith(".dds"))
-                throw new IOException("PC resource needs a separate converter: " + path);
+            if (!SHARED.matcher(rel).matches() && !rel.endsWith(".tex.28") && !rel.endsWith(".dds")) {
+                String kind = rel.substring(rel.lastIndexOf('/') + 1);
+                kind = kind.indexOf('.') >= 0 ? kind.substring(kind.indexOf('.')) : kind;
+                unconverted.merge(kind, 1, Integer::sum);
+                continue;
+            }
             if (selected.put(rel, entry.getValue()) != null)
                 throw new IOException("Duplicate PC resource: " + rel);
         }
+        if (root != null && selected.isEmpty() && !unconverted.isEmpty() && !nsw)
+            throw new IOException("none of its PC files can be converted yet" + unconvertedNote());
         if (root != null && (selected.isEmpty() || nsw))
             throw new IOException("Empty or mixed PC/Switch resource tree");
         for (Map.Entry<String, String> variant : alternates.entrySet())
@@ -63,6 +97,7 @@ final class PcLooseMod {
     }
 
     static int convert(Map<String, File> input, File romfs, File data, File work, File output) throws IOException {
+        ModFiles.step("Reading the game's own copies of the files the mod changes", 45);
         Set<Long> wanted = new HashSet<>();
         for (String rel : input.keySet())
             if (rel.endsWith(".tex.28")) {
@@ -138,60 +173,70 @@ final class PcLooseMod {
         }
         unmatched = missing.size();
         updated = 0;
+        failed.clear();
+        int done = 0;
         for (Map.Entry<String, File> e : input.entrySet()) {
             String rel = e.getKey();
-            File file = e.getValue();
-            if (rel.endsWith(".motfsm2.43") || rel.endsWith(".bnk.2.x64")) {
-                File converted = File.createTempFile("converted-", ".bin", work);
-                try {
-                    if (rel.endsWith(".motfsm2.43"))
-                        RiseMotionFsm.convert(file, converted);
-                    else {
-                        rel = switchBank(rel);
-                        RiseSoundBank.convert(file, originals.get(RisePak.hash(NSW + rel)), compressed, converted);
+            ModFiles.step("Converting " + ++done + " of " + input.size() + ": "
+                    + rel.substring(rel.lastIndexOf('/') + 1), 50 + 45 * done / input.size());
+            try {
+                File file = e.getValue();
+                if (rel.endsWith(".motfsm2.43") || rel.endsWith(".bnk.2.x64")) {
+                    File converted = File.createTempFile("converted-", ".bin", work);
+                    try {
+                        if (rel.endsWith(".motfsm2.43"))
+                            RiseMotionFsm.convert(file, converted);
+                        else {
+                            rel = switchBank(rel);
+                            RiseSoundBank.convert(file, originals.get(RisePak.hash(NSW + rel)), compressed, converted);
+                        }
+                    } catch (IOException error) {
+                        throw new IOException(rel + ": " + error.getMessage(), error);
                     }
-                } catch (IOException error) {
-                    throw new IOException(rel + ": " + error.getMessage(), error);
+                    result.put(NSW + rel, converted);
+                    continue;
                 }
-                result.put(NSW + rel, converted);
-                continue;
-            }
-            if (RSZ.matcher(rel).matches() && !crcs.isEmpty()) {
-                byte[] bytes = Files.readAllBytes(file.toPath());
-                int n = RiseRsz.update(bytes, crcs);
-                if (n > 0) {
-                    file = File.createTempFile("rsz-", ".bin", work);
-                    Files.write(file.toPath(), bytes);
-                    updated++;
+                if (RSZ.matcher(rel).matches() && !crcs.isEmpty()) {
+                    byte[] bytes = Files.readAllBytes(file.toPath());
+                    int n = RiseRsz.update(bytes, crcs);
+                    if (n > 0) {
+                        file = File.createTempFile("rsz-", ".bin", work);
+                        Files.write(file.toPath(), bytes);
+                        updated++;
+                    }
                 }
-            }
-            if (PcPrefabs.isMaterial(rel)) {
-                byte[] bytes = Files.readAllBytes(file.toPath());
-                byte[] fixed = PcPrefabs.fixMaterial(bytes);
-                if (fixed != bytes) {
-                    file = File.createTempFile("mdf2-", ".bin", work);
-                    Files.write(file.toPath(), fixed);
+                if (PcPrefabs.isMaterial(rel)) {
+                    byte[] bytes = Files.readAllBytes(file.toPath());
+                    byte[] fixed = PcPrefabs.fixMaterial(bytes);
+                    if (fixed != bytes) {
+                        file = File.createTempFile("mdf2-", ".bin", work);
+                        Files.write(file.toPath(), fixed);
+                    }
                 }
-            }
-            if (!rel.endsWith(".tex.28")) {
-                result.put(NSW + rel, file);
-                continue;
-            }
-            boolean streaming = rel.startsWith("streaming/");
-            RisePak.Entry target = originals.get(RisePak.hash(NSW + rel));
-            if (!streaming || target != null)
-                texture(result, rel, file, target, streaming, compressed, work);
-            if (streaming) {
-                String resident = rel.substring(10);
-                RisePak.Entry base = originals.get(RisePak.hash(NSW + resident));
-                if (!input.containsKey(resident) && base != null)
-                    texture(result, resident, file, base, true, compressed, work);
-                else if (target == null && base == null)
-                    throw new IOException("No NS streaming or resident target for " + rel);
+                if (!rel.endsWith(".tex.28")) {
+                    result.put(NSW + rel, file);
+                    continue;
+                }
+                boolean streaming = rel.startsWith("streaming/");
+                RisePak.Entry target = originals.get(RisePak.hash(NSW + rel));
+                if (!streaming || target != null)
+                    texture(result, rel, file, target, streaming, compressed, work);
+                if (streaming) {
+                    String resident = rel.substring(10);
+                    RisePak.Entry base = originals.get(RisePak.hash(NSW + resident));
+                    if (!input.containsKey(resident) && base != null)
+                        texture(result, resident, file, base, true, compressed, work);
+                    else if (target == null && base == null)
+                        throw new IOException("No NS streaming or resident target for " + rel);
+                }
+            } catch (IOException error) {
+                String message = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
+                failed.add(message.startsWith(rel) ? message : rel + ": " + message);
             }
         }
         if (result.isEmpty())
             throw new IOException("No installable PC resources");
+        ModFiles.step("Packing " + result.size() + " files for the Switch game", 96);
         RisePak.write(output, result);
         return result.size();
     }

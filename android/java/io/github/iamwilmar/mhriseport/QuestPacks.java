@@ -23,10 +23,12 @@ import java.util.Map;
 // Custom quests for the built-in Quest Loader (Settings → Mods & cheats → Custom quests). Each import is a pack, a folder
 // in <data>/quests: its quests (*.json) at the top and their spawns in spawn/stage, where the runtime's quest_loader.cpp
 // reads them, as PC's Quest Loader reads reframework/quests. A .json goes where its contents say, wherever it was in the
-// zip or folder: a quest has a QuestID and its QuestData or QuestText, a spawn its Map and Setters; any other .json is
-// left out. A pack is off with a '#' before its folder's name (as mods are), a single quest with .off after its file's.
+// zip or folder: a quest has a QuestID and its QuestData or QuestText, a spawn its Map and Setters. Icon mappings live
+// in data/ so they follow the pack's '#' toggle and never appear as quests. One quest can be disabled with .off.
 final class QuestPacks {
     private static final String OFF = ".off";
+    private static final String ICONS = "quest_icon_mappings.json";
+    private static final long MAX_ICONS = 1 << 20;  // Same per-file limit as the optional native loader.
     private static final long MAX_JSON = 8 << 20;  // (quest files are a few dozen KB)
     private static final long MAX_IMPORT = 256L << 20;
     private static final int MAX_FILES = 4096;
@@ -139,14 +141,14 @@ final class QuestPacks {
                     if (in == null) throw new IOException("can't open " + name);
                     bytes += copyLimited(in, copy, MAX_IMPORT - bytes);
                 }
-                if (name.toLowerCase(Locale.ROOT).endsWith(".json")) files.put(name, copy);
+                if (name.toLowerCase(Locale.ROOT).endsWith(".json")) files.put(n + "/" + name, copy);
                 else {
                     File unpacked = new File(work, "x" + n);
                     Files.createDirectory(unpacked.toPath());
                     Map<String, File> entries = ModArchive.unpack(copy, unpacked, MAX_IMPORT - bytes);
                     if (files.size() + entries.size() > MAX_FILES) throw new IOException("too many quest import files");
                     for (Map.Entry<String, File> e : entries.entrySet()) {
-                        files.put(name + "/" + e.getKey(), e.getValue());
+                        files.put(n + "/" + name + "/" + e.getKey(), e.getValue());
                         bytes += e.getValue().length();
                     }
                 }
@@ -182,7 +184,8 @@ final class QuestPacks {
         try (Cursor c = cr.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, doc),
                 new String[] {DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME,
                         DocumentsContract.Document.COLUMN_MIME_TYPE}, null, null, null)) {
-            while (c != null && c.moveToNext()) found.add(new String[] {c.getString(0), c.getString(1), c.getString(2)});
+            if (c == null) throw new IOException("can't read that folder");
+            while (c.moveToNext()) found.add(new String[] {c.getString(0), c.getString(1), c.getString(2)});
         } catch (RuntimeException e) {
             throw new IOException("can't read that folder");
         }
@@ -193,38 +196,60 @@ final class QuestPacks {
                 if (out.size() >= MAX_FILES) throw new IOException("too many quest import files");
                 File copy = new File(work, "f" + out.size());
                 try (InputStream s = cr.openInputStream(DocumentsContract.buildDocumentUriUsingTree(tree, k[0]))) {
-                    if (s == null) continue;
+                    if (s == null) throw new IOException("can't open " + k[1]);
                     bytes[0] += copyLimited(s, copy, MAX_IMPORT - bytes[0]);
                 }
-                out.put(path + k[1], copy);
+                if (out.put(path + k[1], copy) != null) throw new IOException("Duplicate quest file: " + path + k[1]);
             }
         }
     }
 
     static synchronized String install(Map<String, File> files, String name, File data) throws IOException {
         List<Map.Entry<String, File>> quests = new ArrayList<>(), spawns = new ArrayList<>();
+        File icons = null;
         int other = 0;
         for (Map.Entry<String, File> e : files.entrySet()) {
-            if (!e.getKey().toLowerCase(Locale.ROOT).endsWith(".json")) continue;
+            String path = e.getKey().replace('\\', '/');
+            if (!path.toLowerCase(Locale.ROOT).endsWith(".json")) continue;
+            if (ICONS.equalsIgnoreCase(path.substring(path.lastIndexOf('/') + 1))) {
+                if (icons != null) throw new IOException("Multiple " + ICONS + " files; import each pack separately");
+                icons = e.getValue();
+                if (Files.size(icons.toPath()) > MAX_ICONS) throw new IOException(ICONS + " exceeds 1 MiB");
+                try { new JSONArray(jsonText(icons)); }
+                catch (JSONException invalid) { throw new IOException(ICONS + " must contain an array", invalid); }
+                continue;
+            }
             JSONObject j = read(e.getValue());
             int k = j == null ? 0 : kind(j);
             if (k == 1) quests.add(e);
             else if (k == 2) spawns.add(e);
             else other++;
         }
-        if (quests.isEmpty() && spawns.isEmpty())
+        if (quests.isEmpty() && spawns.isEmpty() && icons == null)
             throw new IOException(other > 0 ? "its .json files aren't Quest Loader quests" : "no quest files (.json) in it");
         File packs = dir(data);
-        Files.createDirectories(packs.toPath());
         File dest = new File(packs, name);
         for (int i = 2; dest.exists() || new File(packs, "#" + dest.getName()).exists(); i++)
             dest = new File(packs, name + " (" + i + ")");
-        File stage = new File(dest, "spawn/stage");
-        Files.createDirectories(stage.toPath());
-        for (Map.Entry<String, File> e : quests) copy(e, dest);
-        for (Map.Entry<String, File> e : spawns) copy(e, stage);
+        File pending = workDir(data);
+        try {
+            File stage = new File(pending, "spawn/stage");
+            Files.createDirectories(stage.toPath());
+            for (Map.Entry<String, File> e : quests) copy(e, pending);
+            for (Map.Entry<String, File> e : spawns) copy(e, stage);
+            if (icons != null) {
+                File folder = new File(pending, "data");
+                Files.createDirectory(folder.toPath());
+                Files.copy(icons.toPath(), new File(folder, ICONS).toPath());
+            }
+            Files.move(pending.toPath(), dest.toPath());
+        } catch (IOException | RuntimeException error) {
+            deleteTree(pending);
+            throw error;
+        }
         String done = dest.getName() + ", " + quests.size() + " quest(s)";
         if (!spawns.isEmpty()) done += ", " + spawns.size() + " spawn file(s)";
+        if (icons != null) done += ", " + ICONS;
         if (other > 0) done += "; " + other + " other .json file(s) left out";
         return done;
     }
@@ -238,12 +263,15 @@ final class QuestPacks {
 
     // ---- reading --------------------------------------------------------------------------------------------------------
 
+    private static String jsonText(File f) throws IOException {
+        String text = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
+        return text.startsWith("\uFEFF") ? text.substring(1) : text;
+    }
+
     private static JSONObject read(File f) {
         if (f.length() > MAX_JSON) return null;
         try {
-            String text = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
-            if (text.startsWith("﻿")) text = text.substring(1);  // (editors on Windows save quests with one)
-            return new JSONObject(text);
+            return new JSONObject(jsonText(f));
         } catch (IOException | JSONException e) {
             return null;
         }

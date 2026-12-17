@@ -12,10 +12,15 @@
 #include "nnsdk/nvn/lsfg/chain.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 
 #include "nnsdk/nvn/nvn.h"
+
+#if NVN_LSFG_GPU_TIMESTAMP
+#include "lsfg_gpu_timestamp/timestamp.h"
+#endif
 
 namespace nvn::lsfg {
 
@@ -416,6 +421,9 @@ bool Chain::build_images(std::string* why) {
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bi.size = ubo_stride_ * kUboCount;
     bi.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
+#if NVN_LSFG_GPU_TIMESTAMP
+    bi.usage |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+#endif
     if (VkResult r = vkCreateBuffer(c->device, &bi, nullptr, &ubo_); r != VK_SUCCESS)
         return fail(std::string("vkCreateBuffer: ") + vk_result_name(r));
     VkMemoryRequirements req;
@@ -437,7 +445,7 @@ bool Chain::build_images(std::string* why) {
         k.ui_threshold = 0.5f;
         memcpy(static_cast<uint8_t*>(mapped) + v * ubo_stride_, &k, sizeof k);
     }
-    ubo_mapped_ = static_cast<uint8_t*>(mapped);  // (host-coherent: stays mapped for set_time)
+    ubo_mapped_ = static_cast<uint8_t*>(mapped);
 
     sampler_ = make_sampler(VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER, VK_COMPARE_OP_NEVER, false);
     border_sampler_ = make_sampler(VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER, VK_COMPARE_OP_NEVER, true);
@@ -693,7 +701,17 @@ void Chain::record_init(VkCommandBuffer cmd) {
     initialized_ = true;
 }
 
+#if NVN_LSFG_GPU_TIMESTAMP
+void Chain::write_time(VkCommandBuffer cmd) const {
+    static_assert(offsetof(Constants, timestamp) % 4 == 0 && sizeof(float) == 4);
+    record_gpu_timestamp(cmd, ubo_, ubo_stride_, offsetof(Constants, timestamp), kUboCount, kUboMipmaps, time_);
+}
+#endif
+
 void Chain::record_shared(VkCommandBuffer cmd, uint64_t n) const {
+#if NVN_LSFG_GPU_TIMESTAMP
+    write_time(cmd);
+#endif
     const Pipelines& p = *pipelines_;
     using namespace shader;
     run(cmd, p.get(kMipmaps), mip_sets_[n % 2], flow_extent_, 6);
@@ -732,6 +750,9 @@ void Chain::dispatch_delta(VkCommandBuffer cmd, int j, uint64_t n) const {
 
 // Every variant but the mipmaps' carries the generated picture's time: 0.5 for 2x, k / m for the k-th of m - 1
 bool Chain::set_time(float t) {
+#if NVN_LSFG_GPU_TIMESTAMP
+    if (!ubo_) return false;
+#else
     if (!ubo_mapped_) return false;
     if (t == time_) return true;
     for (int v = 0; v < kUboCount; v++) {
@@ -739,11 +760,15 @@ bool Chain::set_time(float t) {
         Constants* k = reinterpret_cast<Constants*>(ubo_mapped_ + v * ubo_stride_);
         k->timestamp = t;
     }
+#endif
     time_ = t;
     return true;
 }
 
 void Chain::record_generate(VkCommandBuffer cmd, uint64_t n) const {
+#if NVN_LSFG_GPU_TIMESTAMP
+    write_time(cmd);
+#endif
     for (int i = 0; i < kMipLevels; i++) {
         dispatch_gamma(cmd, i, n);
         if (i >= kFirstDeltaLevel) dispatch_delta(cmd, i - kFirstDeltaLevel, n);

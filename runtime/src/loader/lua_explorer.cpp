@@ -1,10 +1,12 @@
 #include "loader/lua_explorer.h"
 #include "loader/lua_mod_hooks.h"
+#include "loader/lua_values.h"
 #include "loader/tdb71.h"
 #include "nnsdk/ini.h"
 #include <algorithm>
 #include <android/log.h>
 #include <cctype>
+#include <initializer_list>
 #include <lua.hpp>
 #include <string>
 
@@ -72,8 +74,25 @@ int search_types(lua_State *L) {
   return 1;
 }
 
+// Test four components first: read_components also accepts a Vector4f as a three-component position.
+int vector_components(lua_State *L) {
+  if (lua_type(L, 1) != LUA_TUSERDATA || lua_rawlen(L, 1) != 4 * sizeof(float))
+    return 0;
+  float data[4];
+  for (int n : {4, 3, 2}) {
+    if (mod_lua::read_components(L, 1, false, data, n) ||
+        (n == 4 && mod_lua::read_components(L, 1, true, data, n))) {
+      for (int i = 0; i < n; ++i)
+        lua_pushnumber(L, data[i]);
+      return n;
+    }
+  }
+  return 0;
+}
+
 // The explorer itself, in Lua over the same sdk and imgui calls the scripts get
 constexpr char explorer_source[] = R"lua(
+local components = ...
 local search, results, status = "", {}, ""
 local opened, called = {}, {}
 local LIMIT = 64
@@ -98,6 +117,12 @@ local function describe(v)
     return (ok and td) and td:get_full_name() or "object"
   end
   if math.type(v) == "float" then return string.format("%.4f", v) end
+  if type(v) == "userdata" then
+    local x, y, z, w = components(v)
+    if w then return string.format("(%.4f, %.4f, %.4f, %.4f)", x, y, z, w) end
+    if z then return string.format("(%.4f, %.4f, %.4f)", x, y, z) end
+    if y then return string.format("(%.4f, %.4f)", x, y) end
+  end
   return tostring(v)
 end
 
@@ -288,8 +313,12 @@ void mod_lua::load_object_explorer(lua_State *L, rise::Tdb &tdb) {
   lua_pushlightuserdata(L, &tdb);
   lua_pushcclosure(L, search_types, 1);
   lua_setglobal(L, "__explorer_search");
-  if (luaL_loadbufferx(L, explorer_source, sizeof(explorer_source) - 1, "=object_explorer", "t") != LUA_OK ||
-      lua_pcall(L, 0, 0, 0) != LUA_OK) {
+  int status = luaL_loadbufferx(L, explorer_source, sizeof(explorer_source) - 1, "=object_explorer", "t");
+  if (status == LUA_OK) {
+    lua_pushcfunction(L, vector_components);
+    status = lua_pcall(L, 1, 0, 0);
+  }
+  if (status != LUA_OK) {
     const char *error = lua_tostring(L, -1);
     log_message(ANDROID_LOG_ERROR, (std::string("Object Explorer: ") + (error ? error : "error")).c_str());
     lua_pop(L, 1);

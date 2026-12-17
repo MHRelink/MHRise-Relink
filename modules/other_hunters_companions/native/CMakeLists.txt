@@ -1,0 +1,6 @@
+set(script "${CMAKE_CURRENT_LIST_DIR}/../other_hunters.lua")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${script}")
+file(READ "${script}" HUNTERS_LUA)
+configure_file(embedded.h.in "${CMAKE_CURRENT_BINARY_DIR}/other_hunters_embedded.h" @ONLY)
+target_sources(loader_core PRIVATE "${CMAKE_CURRENT_LIST_DIR}/module.cpp")
+target_include_directories(loader_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")

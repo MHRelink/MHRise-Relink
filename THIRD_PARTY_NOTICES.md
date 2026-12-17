@@ -26,8 +26,10 @@ This project is licensed under GPL-3.0-or-later. It uses or includes the followi
 | [FFmpeg](https://ffmpeg.org/legal.html) 9.0.2 | Optional MP4 demuxer, configured by `tools/build_ffmpeg.sh` | LGPL-2.1-or-later in this configuration |
 | [libarchive-android](https://github.com/zhanghai/libarchive-android) | Reading mod archives and compressed original texture headers on Android | Apache-2.0 bindings; libarchive and bundled codec notices in `android/assets/licenses/mod-archives.txt` |
 | [libadrenotools](https://github.com/bylaws/libadrenotools) and liblinkernsbypass | Loading the user's own Adreno driver (`runtime/external/libadrenotools`, unmodified) | BSD-2-Clause, Copyright (c) 2021 Billy Laws (text in its `LICENSE`) |
-| [Mesa / Turnip](https://docs.mesa3d.org/drivers/freedreno.html) | Optional bundled Vulkan driver (`modules/baked_driver/assets/turnip_baked.zip`), identified by its own metadata as Turnip Gen8 V37 patched, package 7, by StevenMXZ | Mesa primarily uses MIT, with per-file licenses; see the package provenance note below and [Mesa's license information](https://docs.mesa3d.org/license.html). |
+| [klark231/mhrise-recomp v1.0.139](https://github.com/klark231/mhrise-recomp/tree/v1.0.139) | Shader preparation, NVN/Vulkan fixes, display, controls, mod support and diagnostics adapted to Relink's optional modules. See the camera swipe, quest icon mappings, widescreen menu/map and other hunters/companions module READMEs for Lua source attribution. | GPL-3.0-or-later |
 | [BOTWRecompAndroid](https://github.com/mamcjr/BOTWRecompAndroid) | The approach of `astc::from_bc1` (BC1 blocks turned into ASTC blocks directly: its `runtime/nvn/bc1_astc.c`); the code here is written from the ASTC specification | MIT, Copyright (c) 2026 Peiikai |
+| [Snapdragon Game Super Resolution 1](https://github.com/SnapdragonStudios/snapdragon-gsr) | The SGSR 1 upscaler (`modules/sgsr1/shaders/sgsr1.frag`, Qualcomm's `sgsr1_shader_mobile.frag` as a pass into the swapchain; compiled into `spirv.h`) | BSD-3-Clause, Copyright (c) 2025 Qualcomm Innovation Center, Inc. (text in the shader and module license) |
+| [DXVK](https://github.com/doitsujin/dxvk)'s DXBC translator (PancakeTAS's standalone copy, as vendored by Bloodframe) | Direct3D shaders of the usual Lossless.dll to SPIR-V (`modules/lossless_dxbc/dxbc`; changed to write SPIR-V 1.3, see its `NOTE.md`) | zlib/libpng, Copyright (c) 2017 Philip Rebohle and others (text in its `LICENSE.md`) |
 | [Arm ASTC Encoder (astcenc)](https://github.com/ARM-software/astc-encoder) 5.7.0 | Re-encoding BC textures as ASTC on GPUs without BC (`runtime/external/astcenc`, library sources only, unmodified) | Apache-2.0, Copyright 2020-2026 Arm Limited (text in its `LICENSE.txt`) |
 | [volk](https://github.com/zeux/volk) | Vulkan function loader, so the driver can be the system's or the user's (`runtime/external/volk`, unmodified) | MIT, Copyright (c) 2018-2026 Arseny Kapoulkine (text in its `LICENSE.md`) |
 | [ree-save-editor](https://github.com/kvasszn/ree-save-editor) | The save formats (DSSS, Citrus) that `SaveData.java` reads and writes, and the 128 Citrus curves in `android/assets/citrus_curves.bin` (the game's own constants, as that project lists them); the code here is written from the format notes and checked against real saves | GPL-3.0 |
@@ -35,12 +37,6 @@ This project is licensed under GPL-3.0-or-later. It uses or includes the followi
 | [MHGU-XX-Relink](https://github.com/MHRelink/MHGU-XX-Relink) | Reference for the v4 `HUBS4` lobby record layout in `modules/mhgu_hub/` | MIT, Copyright (c) 2026 Rokk (notice below) |
 
 Lossless Scaling and its `Lossless.dll` are not distributed here; the DLL must come from the user's own purchase.
-
-The bundled Turnip archive contains `meta.json` and `libvulkan_freedreno.so`. Its metadata reports vendor Mesa,
-driver version Vulkan 1.4.359 and minimum Android API 28. The archive does not include its exact patched source
-revision or license notices, so its metadata alone does not establish the full source or redistribution terms of
-this particular build. The upstream Mesa license page directs readers to each source file's license; the
-project-wide GPL license does not replace those component notices.
 
 This project is independently maintained by the community. It has no affiliation or partnership with Capcom or the official development or publishing teams for its games. They do not sponsor or endorse this project. Rights to Monster Hunter Rise, its DLC and associated trademarks belong to their respective owners.
 

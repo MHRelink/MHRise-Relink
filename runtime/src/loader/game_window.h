@@ -48,8 +48,8 @@ inline bool matches(std::span<const Site> sites, const uint8_t* base, size_t tex
 // game's start; changed while it runs, the next start.
 void configure(Module& main, int width, int height);
 
-// Non-zero only after configure validated and patched every window site. This is
-// a game-window ratio, not the phone's aspect or the renderer's framebuffer size.
+// Verified game-window ratio. A stretched HUD keeps 16:9 with the camera active.
+// Zero skips the camera and menu hooks for default or unsupported configurations.
 double shape();
 
 }  // namespace game_window

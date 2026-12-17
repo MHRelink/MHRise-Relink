@@ -1,5 +1,6 @@
 package io.github.iamwilmar.mhriseport;
 
+import android.app.Activity;
 import android.content.ContentResolver;
 import android.database.Cursor;
 import android.net.Uri;
@@ -13,15 +14,95 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 // The active profile's mods folder, as Eden lays out a game's add-ons: <data>/mods/<name>/romfs/... (fs.cpp) and
 // <data>/mods/<name>/cheats/<build id>.txt (cheats.cpp).
 final class ModFiles {
     private ModFiles() {}
+    private static final Set<String> BUILT_IN_PLUGINS = new HashSet<>(Arrays.asList(
+            "firstnatives.dll", "risequestloader.dll"));
+
+    static volatile String progress;
+    static volatile int percent = -1;
+
+    static void step(String text, int at) {
+        if (text != null && at >= 0 && percent >= 0) at = Math.max(at, percent);
+        progress = text;
+        percent = at;
+    }
+
+    static void done() {
+        progress = null;
+        percent = -1;
+    }
+
+    static android.app.Dialog showProgress(Activity activity) {
+        try {
+            return (android.app.Dialog) Class.forName("io.github.iamwilmar.mhriseport.ModImportProgressModule")
+                    .getDeclaredMethod("show", Activity.class).invoke(null, activity);
+        } catch (ClassNotFoundException removed) {
+            return null;
+        } catch (ReflectiveOperationException | LinkageError | RuntimeException e) {
+            System.err.println("[mod progress] " + e);
+            return null;
+        }
+    }
+
+    private static boolean isPlugin(String path) {
+        return path.toLowerCase(Locale.ROOT).endsWith(".dll");
+    }
+
+    private static String pluginName(String path) {
+        return path.substring(path.lastIndexOf('/') + 1);
+    }
+
+    private static boolean onlyBuiltInPlugins(Collection<String> paths) {
+        boolean found = false;
+        for (String path : paths) {
+            if (!isPlugin(path)) continue;
+            found = true;
+            if (!BUILT_IN_PLUGINS.contains(pluginName(path).toLowerCase(Locale.ROOT))) return false;
+        }
+        return found;
+    }
+
+    private static String pluginNote(Collection<String> paths) {
+        List<String> builtIn = new ArrayList<>(), windows = new ArrayList<>();
+        for (String path : paths) {
+            if (!isPlugin(path)) continue;
+            String name = pluginName(path);
+            (BUILT_IN_PLUGINS.contains(name.toLowerCase(Locale.ROOT)) ? builtIn : windows).add(name);
+        }
+        String note = builtIn.isEmpty() ? "" : " (" + String.join(", ", builtIn) + ": built into the port)";
+        if (!windows.isEmpty()) note += " (" + String.join(", ", windows) + " left out: Windows plugins can't run here)";
+        return note;
+    }
+
+    static final class NothingToAdd extends IOException {
+        NothingToAdd(Collection<String> paths) {
+            super(builtInPluginMessage(paths));
+        }
+    }
+
+    private static String builtInPluginMessage(Collection<String> paths) {
+        List<String> names = new ArrayList<>();
+        for (String path : paths) {
+            if (!isPlugin(path)) continue;
+            String lower = pluginName(path).toLowerCase(Locale.ROOT);
+            String name = lower.equals("firstnatives.dll") ? "FirstNatives"
+                    : lower.equals("risequestloader.dll") ? "RiseQuestLoader" : null;
+            if (name != null && !names.contains(name)) names.add(name);
+        }
+        return String.join(" and ", names) + (names.size() == 1 ? " is" : " are")
+                + " built into the port; this archive contains no mod files to add";
+    }
     private static volatile File sharedRoot;
 
     static final class Mod {
@@ -227,23 +308,29 @@ final class ModFiles {
         return importArchive(cr, uri, data, null);
     }
 
-    static String importArchive(ContentResolver cr, Uri uri, File data, String kind) throws IOException {
+    static synchronized String importArchive(ContentResolver cr, Uri uri, File data, String kind) throws IOException {
+        lastImported = null;
+        lastImportGameFiles = lastImportScripts = false;
         try (InputStream in = cr.openInputStream(uri)) {
             if (in == null) throw new IOException("Cannot open archive");
-            return importArchive(in, displayName(cr, uri), data, kind);
+            return importArchive(in, displayName(cr, uri), data, kind, 0);
+        } finally {
+            done();
         }
     }
 
     static synchronized String importArchive(InputStream source, String filename, File data) throws IOException {
-        lastImported = null;
-        lastImportGameFiles = lastImportScripts = false;
-        return importArchive(source, filename, data, null, 0);
+        return importArchive(source, filename, data, null);
     }
 
-    private static String importArchive(InputStream source, String filename, File data, String kind) throws IOException {
+    static synchronized String importArchive(InputStream source, String filename, File data, String kind) throws IOException {
         lastImported = null;
         lastImportGameFiles = lastImportScripts = false;
-        return importArchive(source, filename, data, kind, 0);
+        try {
+            return importArchive(source, filename, data, kind, 0);
+        } finally {
+            done();
+        }
     }
 
     private static String importArchive(InputStream source, String filename, File data, String kind, int depth) throws IOException {
@@ -253,7 +340,9 @@ final class ModFiles {
         File work = Files.createTempDirectory(mods.toPath(), ".import-").toFile();
         try {
             File archive = new File(work, "archive");
+            step("Copying " + filename, 1);
             Files.copy(source, archive.toPath());
+            step("Unpacking " + filename, 5);
             Map<String, File> files = ModArchive.unpack(archive, work);
             List<String> inner = new ArrayList<>(), paks = new ArrayList<>();
             for (String name : files.keySet())
@@ -304,6 +393,7 @@ final class ModFiles {
     }
 
     static String installUnpacked(Map<String, File> files, String filename, File data, File work, String kind) throws IOException {
+        step("Checking mod files", 8);
         File dest = freeDir(data, folderName(filename, "Mod"));
         File staged = new File(work, "ready");
         Files.createDirectory(staged.toPath());
@@ -312,6 +402,7 @@ final class ModFiles {
         List<File> pcPaks = new ArrayList<>();
         File switchPak = null;
         if (!paks.isEmpty() && files.keySet().stream().noneMatch(n -> n.matches("(?i)(?:.*/)?(?:natives|romfs)/.+"))) {
+            step("Reading the PC .pak", 15);
             File game = ModPakSlots.romfs(data);
             List<File> switchPaks = new ArrayList<>();
             files = new LinkedHashMap<>(files);
@@ -333,6 +424,9 @@ final class ModFiles {
             throw unknown;
         }
         files = pcConversion.files;
+        if (pcConversion.leftOutReport != null)
+            Files.write(new File(staged, "left out.txt").toPath(), pcConversion.leftOutReport.getBytes(StandardCharsets.UTF_8));
+        step("Installing mod files", 97);
         int scripts = stageFramework(files, staged);
         int quests = stageQuests(files, staged);
         String description;
@@ -360,6 +454,8 @@ final class ModFiles {
             if (scripts > 0) description += (description.isEmpty() ? "" : ", ") + scripts + " Lua/data files";
         }
         if (quests > 0) description += (description.isEmpty() ? "" : ", ") + quests + " quest files";
+        description += pluginNote(files.keySet());
+        step("Finishing mod import", 99);
         Files.move(staged.toPath(), dest.toPath());
         lastImported = dest;
         lastImportGameFiles |= gameFiles(dest);
@@ -456,18 +552,12 @@ final class ModFiles {
             loose = true;
         }
         if (prefix == null) {
-            boolean pak = false, plugin = false, questLoader = false;
-            for (String name : files.keySet()) {
-                String lower = name.toLowerCase(Locale.ROOT);
-                pak |= lower.endsWith(".pak");
-                plugin |= lower.endsWith(".dll");
-                questLoader |= lower.endsWith("risequestloader.dll");
-            }
+            boolean pak = files.keySet().stream().anyMatch(n -> n.toLowerCase(Locale.ROOT).endsWith(".pak"));
             if (pak) throw new IOException("a PC .pak mod. Only its loose files can be added (natives/STM: many mods offer "
                     + "a loose or Fluffy Mod Manager version)");
-            if (questLoader) throw new IOException("Quest Loader, which the port has built in: add the quest mods themselves");
-            if (plugin) throw new IOException("a Windows REFramework plugin (.dll): its native x64 code cannot run on Android; "
-                    + "this archive has no portable script implementation, so porting it needs source code or a separate Android implementation");
+            if (onlyBuiltInPlugins(files.keySet())) throw new NothingToAdd(files.keySet());
+            if (files.keySet().stream().anyMatch(ModFiles::isPlugin))
+                throw new IOException("Windows-only REFramework plugins (.dll) cannot run on Android; add a portable script version if available");
             throw new IOException("No natives/STM, romfs, exefs, cheats or natives folder");
         }
         int count = 0;
@@ -475,6 +565,7 @@ final class ModFiles {
         for (Map.Entry<String, File> e : files.entrySet()) {
             if (!e.getKey().startsWith(prefix)) continue;
             String rest = e.getKey().substring(prefix.length());
+            if (isPlugin(rest)) continue;
             int slash = rest.indexOf('/');
             String first = slash > 0 ? rest.substring(0, slash).toLowerCase(Locale.ROOT) : "";
             if (loose && first.equals("reframework")) continue;

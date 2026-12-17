@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <mutex>
+#include <string_view>
 struct Module;
 struct lua_State;
 namespace rise {
@@ -14,6 +15,9 @@ inline constexpr char reframework_reference[] =
 std::recursive_mutex &lua_mutex();
 void open_events(lua_State *);
 bool install_app_entries(const Module &, rise::Tdb &);
+#if __has_include("widescreen_fov/native.h")
+bool observe_native_after(std::string_view name, void (*callback)());
+#endif
 void draw_ui();
 // The script being loaded: what it registers is shown under its name in the MOD UI
 void set_loading_script(const std::string &name);

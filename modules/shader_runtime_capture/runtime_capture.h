@@ -22,8 +22,8 @@ struct Snapshot {
 bool open_snapshot(const std::string& path, Snapshot& out);
 void close_snapshot(Snapshot& snapshot);
 // Copies into a bounded background queue; the live translation thread never
-// waits for journal I/O. Returns false only when input/queue allocation fails.
+// waits for journal I/O. copy reads the live code from the game's memory pool.
 bool enqueue(const std::string& data_dir, uint64_t print, uint32_t stage, const uint8_t* control,
-             const uint8_t* code, uint32_t size);
+             const uint8_t* code, uint32_t size, size_t (*copy)(void*, const void*, size_t));
 
 }  // namespace nvn::shader_runtime_capture

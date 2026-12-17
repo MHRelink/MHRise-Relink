@@ -1,0 +1,6 @@
+#pragma once
+#include <string_view>
+namespace widescreen_menu_map::embedded {
+inline constexpr std::string_view screens = R"RISE_SCREENS(@SCREENS_LUA@)RISE_SCREENS";
+inline constexpr std::string_view map = R"RISE_MAP(@MAP_LUA@)RISE_MAP";
+}

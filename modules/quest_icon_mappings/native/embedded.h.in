@@ -1,0 +1,4 @@
+#pragma once
+namespace quest_icon_mappings::embedded {
+inline constexpr char script[] = R"qim(@QUEST_ICON_MAPPINGS_LUA@)qim";
+}

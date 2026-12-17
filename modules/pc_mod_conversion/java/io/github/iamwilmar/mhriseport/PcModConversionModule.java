@@ -15,6 +15,7 @@ final class PcModConversionModule {
     static PcModConversion.Result convert(Map<String, File> files, List<File> pcPaks, File data, File work, File staged)
             throws IOException {
         Map<String, File> expanded = new LinkedHashMap<>(files);
+        PcPak.unnamed = 0;
         if (!pcPaks.isEmpty()) {
             try {
                 expanded.putAll(PcPak.unpack(pcPaks, data, work));
@@ -22,11 +23,10 @@ final class PcModConversionModule {
                 throw new PcModConversion.Unknown();
             }
         }
-        PcPak.unnamed = 0;
         PcLooseMod.updated = PcLooseMod.unmatched = 0;
         RiseTexture.bigger = 0;
         Map<String, File> pc = PcLooseMod.select(expanded);
-        if (pc.isEmpty()) return new PcModConversion.Result(expanded, null);
+        if (pc.isEmpty()) return new PcModConversion.Result(expanded, null, null);
 
         File game = ModPakSlots.romfs(data);
         File romfs = new File(staged, "romfs");
@@ -48,8 +48,11 @@ final class PcModConversionModule {
             description += " (" + PcPak.unnamed + " of the .pak's files left out: no known name)";
         if (PcLooseMod.unmatched > 0)
             description += " (" + PcLooseMod.unmatched + " class versions not found in the Switch game's file list: a weapon or prefab may not load)";
-        long inactive = expanded.keySet().stream().filter(n -> n.matches("(?i)(?:.*/)?natives/stm/.+")).count() - pc.size();
+        description += PcLooseMod.unconvertedNote();
+        int unconverted = PcLooseMod.unconverted.values().stream().mapToInt(Integer::intValue).sum();
+        long inactive = expanded.keySet().stream().filter(n -> n.matches("(?i)(?:.*/)?natives/stm/.+")).count()
+                - pc.size() - unconverted;
         if (inactive > 0) description += ", " + inactive + " inactive or metadata files skipped";
-        return new PcModConversion.Result(expanded, description);
+        return new PcModConversion.Result(expanded, description, PcLooseMod.leftOutReport());
     }
 }

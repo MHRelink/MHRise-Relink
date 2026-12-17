@@ -293,10 +293,12 @@ final class SettingsMenu implements RiseOptionalModules.Menu {
                         "标准：在基础分辨率的 73%～100% 之间调整，从满分辨率开始。宽范围：在 50%～100% 之间调整，每次加载后从低分辨率开始，GPU 有余量时逐级升高。关闭：固定基础分辨率。立即生效。"),
                 new String[] {tr("Standard (73-100 %)", "标准（73%～100%）"), tr("Wide (50-100 %)", "宽范围（50%～100%）"), tr("Off", "关闭")},
                 new String[] {null, "dynres_wide", "no_dynamic_resolution"});
-        flag(tr("FSR upscaling", "FSR 超分辨率"),
-                tr("AMD FSR 1 takes the 720p picture to the screen sharper than a plain scale. Off: linear scaling, a "
-                        + "little cheaper.", "使用 AMD FSR 1 将 720p 画面放大至屏幕。关闭后采用开销较低的线性缩放。"),
-                "no_fsr", true);
+        if (!cfg.optional().upscaler(this))
+            flag(tr("FSR upscaling", "FSR 超分辨率"),
+                    tr("AMD FSR 1 takes the 720p picture to the screen sharper than a plain scale. Off: linear scaling, a "
+                            + "little cheaper.", "使用 AMD FSR 1 将 720p 画面放大至屏幕。关闭后采用开销较低的线性缩放。"),
+                    "no_fsr", true);
+
         choice(tr("Picture filter", "画面滤镜"),
                 tr("Optional whole-picture effects from Winlator Ludashi Plus presets. Adds a GPU pass per frame; "
                         + "leave Off for the lowest GPU load. Applies at once.",
@@ -313,19 +315,18 @@ final class SettingsMenu implements RiseOptionalModules.Menu {
                 }, v -> ini.set("filter_strength", v == 1 ? null : v == 0 ? "35" : "100"));
 
         header(tr("Picture", "图像"));
-        final String[] caps = {null, "fps_20", "fps_25", "fps_40", "fps_45", "60fps"};
-        choice(tr("FPS limit", "帧率上限"),
+        boolean highFps = Arrays.asList(cfg.optional().flags()).contains("fps_120");
+        String[] caps = {null, "fps_20", "fps_25", "fps_40", "fps_45", "60fps", "fps_90", "fps_120"};
+        String[] labels = {tr("30 (the game's)", "30（游戏默认）"), "20", "25", "40", "45", "60",
+                tr("90 (experimental)", "90（实验性）"), tr("120 (experimental)", "120（实验性）")};
+        exclusive(tr("FPS limit", "帧率上限"),
                 tr("The game measures how long each frame takes, so between 20 and 60 fps it runs at its normal speed: "
                         + "fewer fps save GPU, heat and battery with no slow motion. 30 is the game's own (loading screens "
                         + "always ask for 60). 40 is even on 120 Hz screens; on a 60 Hz one, 40 and 45 judder a little. "
-                        + "Applies at once.", "20 至 60 帧之间游戏保持正常速度。限制帧率可降低功耗与发热。游戏默认 30 帧，加载画面请求 60 帧。40 帧适合 120 Hz 屏，在 60 Hz 屏上 40 和 45 帧可能轻微抖动。立即生效。"),
-                new String[] {tr("30 (the game's)", "30（游戏默认）"), "20", "25", "40", "45", "60"}, () -> {
-                    for (int i = caps.length - 1; i > 0; i--)
-                        if (has(caps[i])) return i;
-                    return 0;
-                }, v -> {
-                    for (int i = 1; i < caps.length; i++) put(caps[i], i == v);
-                });
+                        + "Applies at once.", "20 至 60 帧之间游戏保持正常速度。限制帧率可降低功耗与发热。游戏默认 30 帧，加载画面请求 60 帧。40 帧适合 120 Hz 屏，在 60 Hz 屏上 40 和 45 帧可能轻微抖动。立即生效。")
+                        + (highFps ? tr(" Above 60 FPS the game may run too fast. Switch back to 60 if it does.",
+                                " 超过 60 帧可能导致游戏加速，如有异常请切回 60 帧。") : ""),
+                highFps ? labels : Arrays.copyOf(labels, 6), highFps ? caps : Arrays.copyOf(caps, 6));
         flag(tr("FPS counter", "帧率计数器"), tr("The number in the corner.", "在屏幕角落显示帧率。"), "no_fps",
                 true);
 
@@ -601,16 +602,20 @@ final class SettingsMenu implements RiseOptionalModules.Menu {
                         "狩猎中游戏的许多 GPU 屏障只要求先画完像素。开启后这些屏障只等待像素部分，而不是整个 GPU（等待更少，发热略低）。默认关闭，若开启后画面异常可关闭。立即生效。"),
                 "barrier_bits", false);
         flag(tr("Fast textures", "快速纹理"),
-                tr("For speed over accuracy: each draw's textures are looked up by where the game keeps them ("
-                        + "not what they are now), and textures the CPU rewrites are checked every other frame. Less CPU time "
-                        + "in busy places, but old glitches can come back: blood as big patches, magnified particles, a texture "
-                        + "a frame late. Applies at once.", "以准确性换取速度：按游戏存放纹理的位置查找每次绘制的纹理，CPU 改写的纹理隔帧检查。人多的场景 CPU 负担更低，但旧问题可能重现：血迹变成大块、粒子被放大、纹理晚一帧更新。立即生效。"),
+                tr("Look up textures by their location to reduce CPU work. May cause visual glitches such as oversized particles. Applies at once.",
+                        "按存放位置查找纹理，减少 CPU 开销。可能出现粒子被放大等画面异常。立即生效。"),
                 "fast_textures", false);
         exclusive(tr("Pipeline worker threads", "管线编译线程数"),
                 tr("Threads available to build GPU pipelines. More can finish shader warm-up sooner. "
                         + "A draw waits if its pipeline is still being built. Takes effect on the next start.", "可用于编译 GPU 管线的线程数。增加线程可加快预热；绘制仍会等待正在构建的管线。下次启动生效。"),
                 new String[] {tr("2 (default)", "2（默认）"), "1", "3", "4"},
                 new String[] {null, "pipeline_threads_1", "pipeline_threads_3", "pipeline_threads_4"});
+        flag(tr("Automatic core tiers", "自动分配 CPU 核心"),
+                tr("On compatible CPUs, move the busiest critical thread to the fastest cores.",
+                        "支持分级的 CPU 会将负载最高的关键线程分配给最快的核心。"), "no_core_tiers", true);
+        flag(tr("Lower background priority", "降低后台线程优先级"),
+                tr("Only lowers the game's least urgent threads. Restart to restore priority.",
+                        "只降低游戏中最低优先级线程的调度权重。关闭后需重启游戏恢复。"), "thread_priority_map", false);
         flag(tr("Asynchronous presentation", "异步呈现"),
                 tr("Puts each finished frame on screen from a thread of its own (like Eden's setting), so the renderer starts "
                         + "the next frame instead of waiting for the screen. Can give a few fps back on a busy phone. Off by "
@@ -683,25 +688,40 @@ final class SettingsMenu implements RiseOptionalModules.Menu {
             }
             note(summary);
         } else {
-            note(tr("No shader pack. It translates compute shaders ahead in the background, starting about a minute "
-                            + "after launch, to reduce first-use effect stutter. Generate one from your own game files "
-                            + "with tools/rise_shader_pack.py.",
-                    "尚无着色器包。添加后会在启动约一分钟后于后台提前翻译计算着色器，减少特效首次出现时的卡顿。"
-                            + "可用 tools/rise_shader_pack.py 从你自己的游戏文件生成。"));
+            note(tr("No shader pack. Generate one from this game and its DLC, or import a pack below.",
+                    "尚无着色器包。可扫描当前游戏与 DLC 生成，或在下方导入。"));
         }
         RiseOptionalModules.shaderPackBuildAction(activity, data, null, chinese, (title, run) ->
                 action(title, tr("Scan the current game and DLC. The new pack is used after restarting.",
                         "扫描当前游戏和 DLC，生成的着色器包从下次启动生效。"), run));
-        action(tr("Add a shader pack (.pack or .zip)", "添加着色器包（.pack 或 .zip）"),
-                tr("Replaces the installed pack after validation. Previously compiled cache entries stay. "
-                        + "The new pack is used after restarting the game.",
-                        "完整校验后替换现有包，保留已编译的缓存。新包从下次启动游戏起使用。"),
+        action(tr("Import shaders (.pack or .zip)", "导入着色器（.pack 或 .zip）"),
+                tr("Only verified backups from this installation restore shader and pipeline caches. After reinstalling or changing devices, only the shader pack is restored. Applies on restart.",
+                        "只有本次安装导出且通过校验的备份才能恢复着色器和管线缓存。重装或换设备后仅恢复着色器包。重启后生效。"),
                 () -> { dialog.dismiss(); activity.importShaders(); });
+        action(tr("Export shaders (.zip)", "导出着色器（.zip）"),
+                tr("Saves the shader pack and translated shader and pipeline caches together.",
+                        "将着色器包、已翻译着色器和管线缓存一起导出。"),
+                () -> { dialog.dismiss(); activity.exportShaders(); });
+        action(tr("Clear the SPIR-V cache", "清除 SPIR-V 缓存"),
+                tr("Deletes the translated shaders (", "删除已翻译的着色器（")
+                        + String.format(java.util.Locale.ROOT, "%.0f MB", ShaderPack.cacheBytes(data) / 1048576.0)
+                        + tr(") from app storage and the game folder. Restart for the clear to take effect; preparation then rebuilds them.",
+                                "）。清除应用存储和游戏目录中的缓存。重启后生效，之后由预热重新生成。"),
+                () -> {
+                    if (!ShaderPack.clearCache(data)) {
+                        Toast.makeText(activity, tr("Could not clear all caches. Check permissions and retry.",
+                                "未能清空缓存，请检查权限或稍后重试。"), Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    dialog.dismiss();
+                    new SettingsMenu(activity, cfg).show();
+                });
         if (pack == null) return;
-        flag(tr("Shader pack warm-up", "着色器包预热"),
-                tr("Translates on the slow cores only while memory is available. Off pauses the background work. "
-                        + "Applies at once.", "仅在内存充足时于小核后台翻译。关闭即暂停后台工作，立即生效。"),
-                "no_shader_warmup", true);
+        if (!cfg.optional().shaderWarmupAvailable())
+            flag(tr("Shader pack warm-up", "着色器包预热"),
+                    tr("Translates on the slow cores only while memory is available. Off pauses the background work. "
+                            + "Applies at once.", "仅在内存充足时于小核后台翻译。关闭即暂停后台工作，立即生效。"),
+                    "no_shader_warmup", true);
         action(tr("Remove the shader pack", "移除着色器包"),
                 tr("Removes rise_shaders.pack and its progress marker; compiled SPIR-V cache entries stay.",
                         "移除 rise_shaders.pack 与进度标记，保留已编译的 SPIR-V 缓存。"),
@@ -1199,7 +1219,7 @@ final class SettingsMenu implements RiseOptionalModules.Menu {
                 tr("Run with a sheathed weapon when moving the left stick past one-third. The Auto ZR button toggles this independently.",
                         "收刀且左摇杆推动超过约三分之一时自动按 ZR 跑步；屏幕 Auto ZR 按钮可独立开关。菜单、拔刀或操作其他动作键时停止。"),
                 () -> cfg.autoZr ? 1 : 0, v -> RiseAutoZrSwitch.set(cfg, v != 0));
-        number(tr("Swipe speed", "滑动速度"), tr("How far the camera turns for the same drag.", "相同拖动距离对应的镜头转动幅度。"), 25, 300, 25, " %", () -> cfg.swipeSpeed,
+        number(tr("Swipe speed", "滑动速度"), tr("How far the camera turns for the same drag, up to 500 %.", "相同拖动距离对应的镜头转动幅度，最高 500%。"), 25, 500, 25, " %", () -> cfg.swipeSpeed,
                 v -> cfg.swipeSpeed = v);
         number(tr("Stick dead zone", "摇杆死区"),
                 tr("How far a touch stick moves from its centre before it counts.", "虚拟摇杆离开中心多远后开始响应。"), 0, 30, 1, " %",
@@ -2512,7 +2532,7 @@ final class SettingsMenu implements RiseOptionalModules.Menu {
 
     // Every switch the menu has ever written as its own file, so Restore default settings clears old folders too.
     private static final String[] SWITCHES = {
-        "fg_builtin", "fg_mako", "60fps", "adreno_turbo", "fast_textures", "cutout", "system_bars", "cool_down", "no_hud_heat", "no_tight_barriers", "tight_barriers", "barrier_bits", "int_attribs", "gpu_unswizzle", "async_present", "pipeline_threads_1", "pipeline_threads_3", "pipeline_threads_4", "fg_target_60", "fg_target_90", "fg_target_120", "dynamic_state", "vertex_input_state",
+        "fg_builtin", "fg_mako", "60fps", "adreno_turbo", "fast_textures", "cutout", "system_bars", "cool_down", "no_hud_heat", "no_tight_barriers", "tight_barriers", "barrier_bits", "int_attribs", "gpu_unswizzle", "async_present", "no_core_tiers", "thread_priority_map", "pipeline_threads_1", "pipeline_threads_3", "pipeline_threads_4", "fg_target_60", "fg_target_90", "fg_target_120", "dynamic_state", "vertex_input_state",
         "no_dynamic_state", "astc_cache_in_data_folder", "bc_astc", "aspect_16_10", "aspect_21_9", "aspect_4_3", "aspect_stretch", "bindless_arrays", "breadcrumbs",
         "capture_button", "count_check", "depth_gequal", "dock_mode", "effects_lower", "effects_lowest", "fast_depth", "fps_20", "fps_25", "fps_40",
         "fps_45", "gpu_occlusion", "hud_battery", "hud_cpu", "hud_frametime", "hud_gpu", "hud_ram", "hud_shaders", "no_hud_battery", "no_hud_cpu",

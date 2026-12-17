@@ -12,6 +12,9 @@
 
 #include "adrenotools/driver.h"
 #include "nnsdk/nvn/nvn.h"
+#if __has_include("nvn_cpu_work/cmd_thread.h")
+#include "nvn_cpu_work/cmd_thread.h"
+#endif
 
 namespace nvn::driver {
 
@@ -105,7 +108,12 @@ bool load(bool system) {
     return true;
 }
 
-void load_instance(VkInstance instance) { volkLoadInstance(instance); }
+void load_instance(VkInstance instance) {
+    volkLoadInstance(instance);
+#if __has_include("nvn_cpu_work/cmd_thread.h")
+    cmd_thread_install();
+#endif
+}
 
 void check() {
     if (!g_custom) return;

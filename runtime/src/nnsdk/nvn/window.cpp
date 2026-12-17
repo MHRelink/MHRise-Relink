@@ -29,6 +29,14 @@
 #include "nnsdk/nvn/objects.h"
 #include "nnsdk/runtime.h"
 #include "nnsdk/graphics_profile.h"
+#if __has_include("high_fps/high_fps.h")
+#include "high_fps/high_fps.h"
+#define NVN_HAS_HIGH_FPS 1
+#endif
+#if __has_include("dynamic_resolution_guard/guard.h")
+#include "dynamic_resolution_guard/guard.h"
+#define NVN_HAS_DYNRES_GUARD 1
+#endif
 #if __has_include("performance_hud/performance_hud.h")
 #include "performance_hud/performance_hud.h"
 #endif
@@ -163,7 +171,7 @@ bool build_swapchain(nvn::Window& w) {
     info.imageArrayLayers = 1;
     info.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     w.direct_fsr = false;
-#if defined(NVN_HAS_FSR_PRESENT_MODULE)
+#if defined(NVN_HAS_FSR_PRESENT_MODULE) || __has_include("sgsr1/sgsr1.h")
     if (caps.supportedUsageFlags & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) {
         info.imageUsage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
         w.direct_fsr = true;
@@ -383,10 +391,8 @@ GameClock* game_clock() {
 // escribe en RenderOutput y aquí no baja de 960x540; esto multiplica encima. Cambiarlo cuesta un frame sin la historia del
 // TAA: por pasos (anchos múltiplos de 64: 960, 896, 832, 768, 704) y con esperas. En combate la GPU del frame del juego
 // pasaba de 33 ms (al 90-99 % y a su reloj máximo): 25 y 21 fps.
-// Baja un paso cuando la media de los últimos 8 frames pasa del 91 % del presupuesto (33,3 ms a 30 fps) o dos de ellos
-// pasan del 100 %, como pronto 0,5 s después del cambio anterior y solo si el ejecutor cabe (si el frame lo limita la CPU,
-// bajar la resolución no lo arregla). Sube tras 3 s sin cambios si el peor de esos 90 frames, escalado por los píxeles
-// del paso de arriba, cabe en el 78 % (con 2 s y el 80 % subía y bajaba 7 veces en 10 s al entrar en la misión).
+// With dynamic_resolution_guard, wait for sustained GPU pressure, excluding compilation stalls. Keep the
+// original up-step rule: the worst of 90 samples must fit at the next level with 22 % headroom.
 // <datos>/dynres_wide (en vivo): usa 50..100% y empieza baja después de cada carga; si no, 73..100% y empieza llena.
 // <datos>/no_dynamic_resolution (en vivo): quieta en la resolución base.
 // Resolución base (en vivo, el menú de opciones): la escena de portátil es 960x540 dentro de la salida de 1280x720, y la
@@ -394,11 +400,9 @@ GameClock* game_clock() {
 // resolution_648 o resolution_720: la escena a 1024x576, 1152x648 o 1280x720 (720p de verdad, sin escalar del juego), y
 // la dinámica baja desde ahí con los mismos pasos. Sin ninguno, 960x540 como el juego.
 constexpr size_t kRateField = 0x1a78;
-constexpr float kStandardRates[] = {1.0f, 0.93334f, 0.86667f, 0.80001f, 0.73334f};  // un poco por encima: floor no pierde un píxel
-constexpr float kWideRates[] = {1.0f, 0.87501f, 0.75001f, 0.62501f, 0.50001f};
-static_assert(std::size(kStandardRates) == std::size(kWideRates));
-constexpr int kLevels = static_cast<int>(std::size(kStandardRates));
-const float* dynamic_rates() { return NVN_FLAG("dynres_wide") ? kWideRates : kStandardRates; }
+// 1.0.139: standard uses the first five steps. Wide adds 640, 576, 512 and 480 at the 960 base.
+constexpr float kRates[] = {1.0f, 0.93334f, 0.86667f, 0.80001f, 0.73334f,
+                            0.66668f, 0.60001f, 0.53335f, 0.50001f};
 
 // La base elegida: el ratio sobre 960x540 y las líneas, para el log
 struct BaseResolution {
@@ -419,6 +423,9 @@ BaseResolution base_resolution() {
 }
 
 struct DynamicResolution {
+#ifdef NVN_HAS_DYNRES_GUARD
+    nvn::dynres::Guard guard;
+#endif
     int level = 0;
     int since_change = 1000;  // frames de GPU desde el último cambio
     int64_t samples[90] = {};
@@ -446,31 +453,63 @@ volatile float* game_quality_rate() {
 // Desde el hilo que presenta, una vez por frame. period_ns: lo que dura un frame (el presupuesto).
 void dynamic_resolution(int64_t period_ns) {
     DynamicResolution& d = g_dynres;
-    const float* rates = dynamic_rates();
     volatile float* rate = game_quality_rate();
     if (!rate) return;
     const float now = *rate;
-    if (now < 0.2f) {  // cargando (0,1): es del juego; al acabar pone 1,0 y se vuelve a empezar desde arriba
-        d.level = NVN_FLAG("dynres_wide") ? kLevels - 1 : 0;
+    if (!std::isfinite(now)) return;
+    const bool wide = NVN_FLAG("dynres_wide");
+    const int levels = wide ? static_cast<int>(std::size(kRates)) : 5;
+    if (now < 0.2f) {  // The game owns the rate while loading.
+        d.level = wide ? levels - 1 : 0;
         d.count = d.next = 0;
         d.since_change = 1000;
+#ifdef NVN_HAS_DYNRES_GUARD
+        d.guard.loading();
+#endif
         return;
     }
+#ifdef NVN_HAS_DYNRES_GUARD
+    const auto time = std::chrono::steady_clock::now();
+    const auto resume = d.guard.resume;
+    if (d.guard.yielding(now, time)) {
+        if (resume != d.guard.resume) {
+            d.count = d.next = 0;
+            NVN_LOG("dynamic resolution: repeated ImageQualityRate overrides; yielding for 10 s\n");
+        }
+        return;
+    }
+#endif
     const BaseResolution base = base_resolution();
     static int base_logged = 0;
     if (base.lines != base_logged) {
         NVN_LOG("resolución base: %dp (escena %dx%d), dinámica %s\n", base.lines, static_cast<int>(960 * base.rate),
-                static_cast<int>(540 * base.rate), NVN_FLAG("no_dynamic_resolution") ? "off" : NVN_FLAG("dynres_wide") ? "wide" : "standard");
+                static_cast<int>(540 * base.rate), NVN_FLAG("no_dynamic_resolution") ? "off" : wide ? "wide" : "standard");
         base_logged = base.lines;
     }
     if (NVN_FLAG("no_dynamic_resolution")) {
         d.level = 0;
+        d.count = d.next = 0;
         if (now != base.rate) *rate = base.rate;
         d.written = base.rate != 1.0f;
+#ifdef NVN_HAS_DYNRES_GUARD
+        d.guard.expected = base.rate;
+#endif
         return;
     }
+    if (d.level >= levels) {  // Discard samples from below the standard minimum on a live switch.
+        d.level = levels - 1;
+        d.count = d.next = d.since_change = 0;
+    }
     int64_t gpu = 0;
-    const bool fresh = nvn::game_gpu_frame(d.serial, gpu);
+    bool fresh = nvn::game_gpu_frame(d.serial, gpu);
+#ifdef NVN_HAS_DYNRES_GUARD
+    const auto& stalls = nvn::g_drop_stats;
+    const uint64_t sum = stalls.pipelines_live.load(std::memory_order_relaxed) +
+                         stalls.pipelines_async.load(std::memory_order_relaxed) +
+                         stalls.draws_skipped.load(std::memory_order_relaxed) +
+                         stalls.translated_live.load(std::memory_order_relaxed);
+    if (d.guard.disturbed(sum)) fresh = false;
+#endif
     if (fresh && gpu > 0) {
         d.samples[d.next] = gpu;
         d.next = (d.next + 1) % 90;
@@ -479,30 +518,38 @@ void dynamic_resolution(int64_t period_ns) {
         const double budget = static_cast<double>(period_ns);
         auto last = [&](int k) { return d.samples[(d.next - 1 - k + 180) % 90]; };
         int level = d.level;
-        if (d.count >= 8 && d.since_change >= 15 && level + 1 < kLevels) {
+#ifdef NVN_HAS_DYNRES_GUARD
+        if (d.guard.step_down(d.count, d.since_change, budget, nvn::last_frame_run_ns(), last) && level + 1 < levels)
+            level++;
+#else
+        if (d.count >= 8 && d.since_change >= 15 && level + 1 < levels) {
             double sum = 0;
             int over = 0;
             for (int k = 0; k < 8; k++) sum += last(k), over += last(k) > budget;
             const bool cpu_fits = nvn::last_frame_run_ns() < 0.85 * budget;
             if ((sum / 8 > 0.91 * budget || over >= 2) && cpu_fits) level++;
         }
+#endif
         if (level == d.level && d.count >= 90 && d.since_change >= 90 && level > 0) {
             int64_t worst = 0;
             for (int k = 0; k < 90; k++) worst = std::max(worst, last(k));
-            const double up = static_cast<double>(rates[level - 1]) / rates[level];
+            const double up = static_cast<double>(kRates[level - 1]) / kRates[level];
             if (worst * up * up < 0.78 * budget) level--;
         }
         if (level != d.level) {
             if (d.logged++ < 40)
-                NVN_LOG("resolución dinámica: x%.3f -> x%.3f (escena ~%dx%d), GPU del juego %.1f ms\n", rates[d.level],
-                        rates[level], static_cast<int>(960 * base.rate * rates[level]),
-                        static_cast<int>(540 * base.rate * rates[level]), gpu / 1e6);
+                NVN_LOG("resolución dinámica: x%.3f -> x%.3f (escena ~%dx%d), GPU del juego %.1f ms\n", kRates[d.level],
+                        kRates[level], static_cast<int>(960 * base.rate * kRates[level]),
+                        static_cast<int>(540 * base.rate * kRates[level]), gpu / 1e6);
             d.level = level;
             d.since_change = 0;
             d.changes++;
         }
     }
-    const float want = base.rate * rates[d.level];
+    const float want = base.rate * kRates[d.level];
+#ifdef NVN_HAS_DYNRES_GUARD
+    d.guard.expected = want;
+#endif
     if (now != want) {
         *rate = want;
         d.written = d.written || want != 1.0f;
@@ -523,7 +570,11 @@ void log_pace(const nvn::Window& w) {
     const uint64_t gap = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(now - last_present).count());
     last_present = now;
     frames++;
-    if (gap > 40'000'000) slow++;
+    if (gap > 40'000'000) {
+        slow++;
+        nvn::g_drop_stats.last_late_ns.store(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            now.time_since_epoch()).count(), std::memory_order_relaxed);
+    }
     worst_ns = std::max(worst_ns, gap);
     const double secs = std::chrono::duration<double>(now - window_start).count();
     if (secs < 10.0) return;
@@ -536,6 +587,9 @@ void log_pace(const nvn::Window& w) {
     const uint64_t pipeline_wait = take(d.pipeline_wait_ns);
     const uint64_t known = take(d.pipelines_known), known_ns = take(d.pipelines_known_ns);
     const uint64_t translated = take(d.translated_live), translated_ns = take(d.translated_live_ns);
+#ifdef NVN_HAS_DYNRES_GUARD
+    g_dynres.guard.previous = 0;
+#endif
     const uint64_t prefetched = take(d.prefetched), prefetch_ns = take(d.prefetch_ns);
     const uint64_t show = take(g_present_stats.show_ns), async_wait = take(g_present_stats.async_wait_ns);
     const uint64_t sleep = take(g_present_stats.sleep_ns), slot = take(g_present_stats.slot_ns);
@@ -565,7 +619,7 @@ void log_pace(const nvn::Window& w) {
                 "%.1f); ejecutor %.1f ms/frame (peor %.1f, %.1f esperando a la GPU); pipelines en NvnSubmit %llu (%.0f ms), "
                 "en segundo plano %llu (%.1f ms esperando pipelines), %llu draws omitidos por traducción, registradas %llu (%.0f ms); traducciones en NvnSubmit %llu (%.0f ms), precargadas %llu "
                 "(%.0f ms)\n",
-                frames / secs, static_cast<unsigned long long>(slow), worst_ns / 1e6, w.present_interval, dynamic_rates()[g_dynres.level],
+                frames / secs, static_cast<unsigned long long>(slow), worst_ns / 1e6, w.present_interval, kRates[g_dynres.level],
                 static_cast<unsigned long long>(std::exchange(g_dynres.changes, 0)),
                 gpu_frames ? gpu_sum / 1e6 / gpu_frames : 0.0, gpu_max / 1e6, run / 1e6 / std::max<uint64_t>(frames, 1),
                 run_max / 1e6, wait / 1e6 / std::max<uint64_t>(frames, 1), static_cast<unsigned long long>(live), live_ns / 1e6,
@@ -584,6 +638,9 @@ void log_pace(const nvn::Window& w) {
 // que bajar el límite ahorra GPU y batería sin cámara lenta; subirlo pide más. En las cargas el juego pide 60 y se le deja
 // (un límite bajo las alargaría).
 int fps_cap() {
+#ifdef NVN_HAS_HIGH_FPS
+    if (const int high = nvn::high_fps::limit()) return high;
+#endif
     if (NVN_FLAG("60fps")) return 60;
     if (NVN_FLAG("fps_45")) return 45;
     if (NVN_FLAG("fps_40")) return 40;
@@ -605,7 +662,7 @@ float game_max_fps(int cap) {
     if (ours == 0.0f || now != ours) wanted = now;  // lo ha cambiado el juego
     float target = wanted;
     if (cap) {
-        target = wanted >= 60.0f ? 60.0f : static_cast<float>(cap);
+        target = wanted >= 60.0f ? std::max(60.0f, static_cast<float>(cap)) : static_cast<float>(cap);
         if (now != target) max_fps = target;
         ours = target;
     } else if (ours != 0.0f) {
@@ -871,7 +928,16 @@ void nvn::present(Window& w, int index) {
                               : (game_fps == 60.0f ? game_fps : 0.0f);
         const int64_t period_ns = fps > 0.0f ? static_cast<int64_t>(1e9 / fps) : 16'666'667LL * std::max(w.present_interval, 1);
         g_frame_period_ns.store(period_ns, std::memory_order_relaxed);
+#ifdef NVN_HAS_DYNRES_GUARD
+        dynamic_resolution(nvn::dynres::budget_ns(cap, period_ns));
+#else
         dynamic_resolution(period_ns);
+#endif
+#ifdef NVN_HAS_HIGH_FPS
+        if (cap > 60) {
+            if (const auto* gc = game_clock()) nvn::high_fps::report(cap, gc->dt, gc->frame_ms);
+        }
+#endif
         game_tweaks();
         if (period_ns != logged_period) {
             NVN_LOG("ritmo de presentación: %.1f ms por frame (%.0f fps)%s\n", period_ns / 1e6, 1e9 / period_ns,

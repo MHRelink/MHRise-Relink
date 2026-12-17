@@ -20,7 +20,7 @@
 
 namespace nvn::shader_runtime_capture {
 static bool append_record(const std::string& data_dir, uint64_t print, uint32_t stage, const uint8_t* control,
-                          const uint8_t* code, uint32_t size);
+                          const uint8_t* code, uint32_t size, uint64_t variant);
 namespace {
 constexpr uint64_t kMaxJournalBytes = uint64_t(1) << 30;
 constexpr uint32_t kMaxCodeBytes = 16u << 20;
@@ -60,19 +60,13 @@ bool read_header(int fd, uint64_t bound) {
            shader_pack::le32(header + 4) == kJournalVersion && shader_pack::le32(header + 8) == 0;
 }
 
-std::string record_key(uint64_t print, uint32_t stage, uint32_t size) {
-    char id[64];
-    snprintf(id, sizeof(id), "%016llx:%u:%u", (unsigned long long)print, stage, size);
-    return id;
-}
-
-bool record_valid(int fd, uint64_t frame, uint32_t payload_size, uint64_t checksum, shader_pack::Shader* out) {
+bool record_valid(int fd, uint64_t frame, uint32_t payload_size, uint64_t checksum, shader_pack::Shader& shader,
+                  uint64_t& variant) {
     if (payload_size < 16 + shader_pack::kControlBytes + 1 ||
         payload_size > 16 + shader_pack::kControlBytes + kMaxCodeBytes)
         return false;
     uint8_t meta[16]{};
     if (!shader_pack::pread_exact(fd, meta, sizeof(meta), frame + kFramePrefixBytes)) return false;
-    shader_pack::Shader shader;
     shader.print = shader_pack::le64(meta);
     shader.stage = shader_pack::le32(meta + 8);
     shader.size = shader_pack::le32(meta + 12);
@@ -83,40 +77,35 @@ bool record_valid(int fd, uint64_t frame, uint32_t payload_size, uint64_t checks
         frame + kFramePrefixBytes + payload_size + kFrameSuffixBytes < frame)
         return false;
 
-    uint64_t hash = 0xcbf29ce484222325ULL;
-    std::array<uint8_t, 32 * 1024> chunk{};
-    uint64_t at = frame + kFramePrefixBytes;
-    uint32_t left = payload_size;
-    while (left) {
-        const size_t amount = std::min<size_t>(left, chunk.size());
-        if (!shader_pack::pread_exact(fd, chunk.data(), amount, at)) return false;
-        hash = fnv_update(hash, chunk.data(), amount);
-        at += amount;
-        left -= static_cast<uint32_t>(amount);
-    }
-    if (hash != checksum || !shader_pack::pread_exact(fd, chunk.data(), shader_pack::kControlBytes, shader.offset))
-        return false;
-    const uint32_t magic = shader_pack::le32(chunk.data());
-    const uint32_t stage_in_control = shader_pack::le32(chunk.data() + 0x714);
-    const uint32_t begin = shader_pack::le32(chunk.data() + 0x700);
-    const uint32_t constants_end = shader_pack::le32(chunk.data() + 0x704);
+    std::array<uint8_t, shader_pack::kControlBytes> control;
+    if (!shader_pack::pread_exact(fd, control.data(), control.size(), shader.offset)) return false;
+    const uint32_t magic = shader_pack::le32(control.data());
+    const uint32_t stage_in_control = shader_pack::le32(control.data() + 0x714);
+    const uint32_t begin = shader_pack::le32(control.data() + 0x700);
+    const uint32_t constants_end = shader_pack::le32(control.data() + 0x704);
     if (!shader.print || shader.stage > 5 || magic != 0x98761234 || stage_in_control != shader.stage || !begin ||
         begin > shader.size || (constants_end && (constants_end < begin || constants_end > shader.size)))
         return false;
 
-    uint64_t print = 0xcbf29ce484222325ULL;
-    at = shader.offset + shader_pack::kControlBytes;
-    left = begin;
-    while (left) {
-        const size_t amount = std::min<size_t>(left, chunk.size());
-        if (!shader_pack::pread_exact(fd, chunk.data(), amount, at)) return false;
-        print = fnv_update(print, chunk.data(), amount);
-        at += amount;
-        left -= static_cast<uint32_t>(amount);
+    // Validate the frame and rebuild the same variant as the pack builder in one read.
+    uint64_t hash = fnv_update(0xcbf29ce484222325ULL, meta, sizeof(meta));
+    hash = fnv_update(hash, control.data(), control.size());
+    variant = 0xcbf29ce484222325ULL;
+    std::array<uint8_t, 32 * 1024> chunk;
+    uint32_t pos = 0;
+    for (uint32_t limit : {begin, std::max(begin, constants_end), shader.size}) {
+        while (pos < limit) {
+            const uint32_t n = std::min<uint32_t>(limit - pos, chunk.size());
+            if (!shader_pack::pread_exact(fd, chunk.data(), n, shader.offset + control.size() + pos)) return false;
+            hash = fnv_update(hash, chunk.data(), n);
+            if (pos < std::max(begin, constants_end)) variant = fnv_update(variant, chunk.data(), n);
+            pos += n;
+        }
+        if (limit == begin && variant != shader.print) return false;
     }
-    if (print != shader.print) return false;
+    if (hash != checksum) return false;
+    variant = fnv_update(variant, control.data(), control.size());
     shader.payload_hash = checksum;
-    if (out) *out = shader;
     return true;
 }
 
@@ -125,7 +114,7 @@ struct ScanResult {
     std::vector<shader_pack::Shader> shaders;
 };
 
-bool scan(int fd, uint64_t bound, ScanResult& result) {
+bool scan(int fd, uint64_t bound, ScanResult& result, std::unordered_set<uint64_t>* seen = nullptr) {
     result = {};
     if (!read_header(fd, bound)) return false;
     uint64_t at = 12;
@@ -142,7 +131,11 @@ bool scan(int fd, uint64_t bound, ScanResult& result) {
         if (!shader_pack::pread_exact(fd, tail, sizeof(tail), at + kFramePrefixBytes + size)) break;
         const uint64_t checksum = shader_pack::le64(tail);
         shader_pack::Shader shader;
-        if (record_valid(fd, at, size, checksum, &shader)) result.shaders.push_back(shader);
+        uint64_t variant;
+        if (record_valid(fd, at, size, checksum, shader, variant)) {
+            if (seen) seen->insert(variant);
+            else result.shaders.push_back(shader);
+        }
         // A complete but corrupt frame is isolated; its declared length lets us
         // continue safely at the next frame boundary.
         at = frame_end;
@@ -156,12 +149,12 @@ struct Writer {
     int fd = -1;
     std::string path;
     uint64_t known_end = 0;
-    std::unordered_set<std::string> seen;
+    std::unordered_set<uint64_t> seen;
 };
 
 struct CaptureItem {
-    std::string dir, key;
-    uint64_t print = 0;
+    std::string dir;
+    uint64_t print = 0, variant = 0, key = 0;
     uint32_t stage = 0;
     std::vector<uint8_t> control, code;
     size_t bytes = 0;
@@ -171,7 +164,7 @@ struct CaptureQueue {
     std::mutex mutex;
     std::condition_variable cv;
     std::deque<CaptureItem> jobs;
-    std::unordered_set<std::string> queued;
+    std::unordered_set<uint64_t> queued;
     size_t bytes = 0;
     bool started = false;
 };
@@ -207,7 +200,7 @@ void capture_worker() {
         bool ok = false;
         try {
             ok = append_record(item.dir, item.print, item.stage, item.control.data(), item.code.data(),
-                               static_cast<uint32_t>(item.code.size()));
+                               static_cast<uint32_t>(item.code.size()), item.variant);
         } catch (...) {
             ok = false;
         }
@@ -254,7 +247,7 @@ void close_snapshot(Snapshot& snapshot) {
 }
 
 static bool append_record(const std::string& data_dir, uint64_t print, uint32_t stage, const uint8_t* control,
-                          const uint8_t* code, uint32_t size) {
+                          const uint8_t* code, uint32_t size, uint64_t variant) {
     if (!print || !control || !code || !size || size > kMaxCodeBytes || stage > 5) return false;
     const uint32_t begin = shader_pack::le32(control + 0x700);
     const uint32_t constants_end = shader_pack::le32(control + 0x704);
@@ -280,19 +273,20 @@ static bool append_record(const std::string& data_dir, uint64_t print, uint32_t 
         const uint8_t header[12] = {'R', 'S', 'P', 'J', 1, 0, 0, 0, 0, 0, 0, 0};
         if (lseek(w.fd, 0, SEEK_SET) < 0 || !write_all(w.fd, header, sizeof(header))) goto done;
         st.st_size = sizeof(header);
+        w.seen.clear();
         w.known_end = sizeof(header);
     }
     {
         ScanResult parsed;
         if (static_cast<uint64_t>(st.st_size) != w.known_end) {
-            if (!scan(w.fd, static_cast<uint64_t>(st.st_size), parsed)) goto done;
+            w.seen.clear();
+            if (!scan(w.fd, static_cast<uint64_t>(st.st_size), parsed, &w.seen)) goto done;
             if (parsed.valid_end < static_cast<uint64_t>(st.st_size) && ftruncate(w.fd, parsed.valid_end) != 0) goto done;
-            for (const auto& item : parsed.shaders) w.seen.insert(record_key(item.print, item.stage, item.size));
             w.known_end = parsed.valid_end;
         } else {
             parsed.valid_end = w.known_end;
         }
-        if (w.seen.find(record_key(print, stage, size)) != w.seen.end()) {
+        if (w.seen.find(variant) != w.seen.end()) {
             ok = true;
             goto done;
         }
@@ -317,7 +311,7 @@ static bool append_record(const std::string& data_dir, uint64_t print, uint32_t 
             !write_all(w.fd, meta, sizeof(meta)) || !write_all(w.fd, control, shader_pack::kControlBytes) ||
             !write_all(w.fd, code, size) || !write_all(w.fd, suffix, sizeof(suffix)))
             goto done;
-        w.seen.insert(record_key(print, stage, size));
+        w.seen.insert(variant);
         w.known_end = parsed.valid_end + frame_bytes;
         ok = true;
     }
@@ -326,8 +320,8 @@ done:
 }
 
 bool enqueue(const std::string& data_dir, uint64_t print, uint32_t stage, const uint8_t* control,
-             const uint8_t* code, uint32_t size) {
-    if (!print || !control || !code || !size || size > kMaxCodeBytes || stage > 5) return false;
+             const uint8_t* code, uint32_t size, size_t (*copy)(void*, const void*, size_t)) {
+    if (!print || !control || !code || !copy || !size || size > kMaxCodeBytes || stage > 5) return false;
     const uint32_t begin = shader_pack::le32(control + 0x700);
     const uint32_t constants_end = shader_pack::le32(control + 0x704);
     if (shader_pack::le32(control) != 0x98761234 || shader_pack::le32(control + 0x714) != stage || !begin ||
@@ -335,46 +329,54 @@ bool enqueue(const std::string& data_dir, uint64_t print, uint32_t stage, const 
         return false;
 
     CaptureQueue* queue = nullptr;
-    std::string key;
+    uint64_t key = 0;
     const size_t bytes = shader_pack::kControlBytes + size;
-    bool reserved = false;
+    bool inserted = false;
     try {
-        key = data_dir + ":" + record_key(print, stage, size);
         CaptureQueue& q = capture_queue();
-        queue = &q;
         {
             std::lock_guard<std::mutex> lock(q.mutex);
-            if (q.queued.find(key) != q.queued.end()) return true;
             if (bytes > kQueueLimitBytes || q.bytes > kQueueLimitBytes - bytes) return false;
-            q.queued.insert(key);
             q.bytes += bytes;
-            reserved = true;
+            queue = &q;
+        }
+        CaptureItem item;
+        item.code.resize(size);
+        if (copy(item.code.data(), code, size) != size) {
+            std::lock_guard<std::mutex> lock(q.mutex);
+            q.bytes -= bytes;
+            return false;
+        }
+        uint64_t variant = print;
+        if (constants_end > begin) variant = fnv_update(variant, item.code.data() + begin, constants_end - begin);
+        item.variant = fnv_update(variant, control, shader_pack::kControlBytes);
+        item.key = key = fnv_update(item.variant, reinterpret_cast<const uint8_t*>(data_dir.data()), data_dir.size());
+        {
+            std::lock_guard<std::mutex> lock(q.mutex);
+            if (!q.queued.insert(key).second) {
+                q.bytes -= bytes;
+                return true;
+            }
+            inserted = true;
             if (!q.started) {
                 std::thread(capture_worker).detach();
                 q.started = true;
             }
-        }
-        CaptureItem item;
-        item.dir = data_dir;
-        item.key = key;
-        item.print = print;
-        item.stage = stage;
-        item.bytes = bytes;
-        item.control.assign(control, control + shader_pack::kControlBytes);
-        item.code.assign(code, code + size);
-        {
-            std::lock_guard<std::mutex> lock(q.mutex);
+            item.dir = data_dir;
+            item.print = print;
+            item.stage = stage;
+            item.bytes = bytes;
+            item.control.assign(control, control + shader_pack::kControlBytes);
             q.jobs.push_back(std::move(item));
-            reserved = false;
         }
         q.cv.notify_one();
         return true;
     } catch (...) {
-        if (queue && reserved) {
+        if (queue) {
             try {
                 std::lock_guard<std::mutex> lock(queue->mutex);
                 queue->bytes -= bytes;
-                queue->queued.erase(key);
+                if (inserted) queue->queued.erase(key);
             } catch (...) {
             }
         }

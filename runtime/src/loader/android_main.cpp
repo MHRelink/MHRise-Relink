@@ -1,3 +1,6 @@
+#if __has_include("previous_log/rotate.h")
+#include "previous_log/rotate.h"
+#endif
 // Entrada de la APK (NativeActivity): espera la ventana, manda stdout a <datos>/log.txt y
 // arranca el juego en su propio hilo. El hilo de android_main sigue atendiendo a Android y traduce
 // el mando de la Flip a botones de la Switch.
@@ -844,6 +847,9 @@ extern "C" JNIEXPORT jlong JNICALL Java_io_github_iamwilmar_mhriseport_RiseGameR
 #include "loader/rise_hud_layout.h"
 #include "loader/rise_menu_pointer.h"
 #endif
+#ifdef RISE_CAMERA_SWIPE
+#include "camera_swipe/native/module.h"
+#endif
 extern "C" JNIEXPORT void JNICALL Java_io_github_iamwilmar_mhriseport_GameActivity_nativeMenuPoint(JNIEnv*, jclass, jint action, jfloat x, jfloat y) {
 #ifdef MHRISE_LUA_DEBUG
     if (action != 2) {
@@ -899,6 +905,10 @@ extern "C" JNIEXPORT jboolean JNICALL Java_io_github_iamwilmar_mhriseport_GameAc
 #ifdef MHRISE_LUA_DEBUG
     float geometry[6];
     if (out && env->GetArrayLength(out) >= 6 && rise_touch::radial_geometry(geometry)) {
+#if __has_include("widescreen_fov/hud.h")
+        static auto stretch = reinterpret_cast<void (*)(float*)>(nnsdk_symbol("nnsdk_stretch_radial"));
+        if (stretch) stretch(geometry);
+#endif
         env->SetFloatArrayRegion(out, 0, 6, geometry);
         return JNI_TRUE;
     }
@@ -908,8 +918,8 @@ extern "C" JNIEXPORT jboolean JNICALL Java_io_github_iamwilmar_mhriseport_GameAc
 // Lo que tocan los dedos: los botones de la consola (bits de NpadButton), qué sticks lleva un dedo (bit 0 el izquierdo,
 // bit 1 el derecho) y dónde (de -1 a 1, y hacia arriba positivo).
 extern "C" JNIEXPORT void JNICALL Java_io_github_iamwilmar_mhriseport_GameActivity_nativeTouch(JNIEnv*, jclass, jlong buttons,
-                                                                                              jint sticks_on, jfloat lx,
-                                                                                              jfloat ly, jfloat rx, jfloat ry) {
+                                                                                              jint sticks_on, jint camera_swipe_axes,
+                                                                                              jfloat lx, jfloat ly, jfloat rx, jfloat ry) {
     const uint64_t now = static_cast<uint64_t>(buttons);
     latch(now & ~g_touch_buttons.exchange(now));
     const uint32_t on = static_cast<uint32_t>(sticks_on) & 3u;
@@ -917,8 +927,18 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_iamwilmar_mhriseport_GameActivi
     rise_touch::interacting(now != 0 || on != 0);
 #endif
     const uint32_t was = g_touch_sticks_on.exchange(on);
-    const float v[4] = {lx, ly, rx, ry};
     const uint32_t forced = g_forced_sticks;  // (one a combo holds stays the combo's until it lets go)
+    uint32_t camera_axes = static_cast<uint32_t>(camera_swipe_axes) & 3u;
+#ifdef RISE_CAMERA_SWIPE
+    if (forced & 2u) camera_axes = 0;
+    const float camera_rx = (camera_axes & 1u) ? 0.0f : rx;
+    const float camera_ry = (camera_axes & 2u) ? 0.0f : ry;
+    camera_swipe::touch_stick(camera_rx, camera_ry, (on & 2u) != 0);
+#else
+    camera_axes = 0;
+    const float camera_rx = rx, camera_ry = ry;
+#endif
+    const float v[4] = {lx, ly, camera_rx, camera_ry};
     for (int k = 0; k < 4; k++) {
         g_touch_sticks[k] = to_stick(v[k]);
         if (forced & (1u << (k / 2))) continue;
@@ -926,6 +946,19 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_iamwilmar_mhriseport_GameActivi
         else if (was & (1u << (k / 2))) g_input.sticks[k] = g_pad_sticks[k].load();  // (soltado: vuelve el del mando)
     }
     publish();
+}
+extern "C" JNIEXPORT jint JNICALL Java_io_github_iamwilmar_mhriseport_GameActivity_nativeCameraSwipe(
+    JNIEnv*, jclass, jfloat dx, jfloat dy, jboolean eligible) {
+#ifdef RISE_CAMERA_SWIPE
+    if (!eligible || (g_forced_sticks.load(std::memory_order_relaxed) & 2u)) {
+        camera_swipe::set_direct(0);
+        camera_swipe::discard_motion();
+        return 0;
+    }
+    return static_cast<jint>(camera_swipe::add(dx, dy));
+#else
+    return 0;  // Keep both stick axes without throwing a JNI lookup error on every drag.
+#endif
 }
 
 // Un toque que no es de ningún control, para el panel del HUD: en píxeles de la vista, que mide view_w x view_h
@@ -1175,7 +1208,12 @@ void android_main(android_app* app) {
     setenv("NIER_TRAZA_LIGERA", "1", 1);
     setenv("NIER_SONDA_MEMORIA", "", 1);  // DEPURACIÓN: "1": mide los límites del driver al arrancar  // DEPURACIÓN: trazas sin volcar render targets ni shaders
     std::string log = g_data + "/log.txt";
-    if (freopen(log.c_str(), "w", stdout)) {
+#if __has_include("previous_log/rotate.h")
+    const bool rotated = previous_log::rotate(log, g_data);
+#else
+    constexpr bool rotated = true;
+#endif
+    if (rotated && freopen(log.c_str(), "w", stdout)) {
         // Por bloques: línea a línea, cada printf era una escritura en la SD. <datos>/verbose_log o <datos>/log_lines: línea
         // a línea (para leerlo en vivo, y lo último no se pierde si el proceso se cae).
         static char buffer[1 << 16];

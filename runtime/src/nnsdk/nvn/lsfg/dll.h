@@ -28,11 +28,14 @@ constexpr uint32_t kDelta[10] = {280, 286, 287, 288, 289, 281, 294, 295, 296, 29
 constexpr uint32_t kOffsetFp16 = 49, kOffsetFp32 = 98;
 }  // namespace shader
 
-enum class DllStatus { Ok, NotFound, Unreadable, NotPortableExecutable, MissingShaders };
+// DirectXOnly: Lossless Scaling's usual Lossless.dll, with its shaders only as Direct3D bytecode (DXBC, ids 101..302).
+// The Vulkan ones (SPIR-V, the same ids + 49 for FP16 and + 98 for FP32) come in the DLL of its "lsfg-vk" beta branch.
+// Translated: FP32 is the full DXBC translation; native FP16 may still be available.
+enum class DllStatus { Ok, Translated, NotFound, Unreadable, TooLarge, NotPortableExecutable, MissingShaders, DirectXOnly };
 const char* dll_status_name(DllStatus s);
 
 // Where the DLL is: the app's own copy (<interno>/Lossless.dll, imported from the GPU driver screen), then
-// <NIER_DATA>/lsfg/Lossless.dll, then /storage/emulated/0/Download/Lossless.dll; "" if none can be read.
+// <NIER_DATA>/lsfg/Lossless.dll, then Lossless.dll or lsfg-vk.dll in /storage/emulated/0/Download; "" if none can be read.
 std::string find_dll();
 
 // id de rendimiento (255, 256, 280..302) -> SPIR-V con los bindings renumerados 0..N-1 en orden (set, binding),
@@ -40,7 +43,10 @@ std::string find_dll();
 using Modules = std::map<uint32_t, std::vector<uint32_t>>;
 
 // Lee la DLL y saca los dos juegos (FP16 y FP32). Un juego al que le falta algún shader queda vacío.
-DllStatus load_shaders(const std::string& path, Modules& fp16, Modules& fp32, size_t* dll_bytes);
+// Both sets are all-or-nothing. If native FP32 is missing or fails its audit, try a full DXBC translation.
+// translate_failed describes a failed translation, even if a native set is still available.
+DllStatus load_shaders(const std::string& path, Modules& fp16, Modules& fp32, size_t* dll_bytes,
+                       std::string* translate_failed = nullptr);
 
 // Comprueba que el módulo vale en nuestro dispositivo (SPIR-V <= 1.3, modelo de memoria GLSL450, solo
 // capacidades que tenemos; Float16 solo si `float16`) y saca su punto de entrada y los tipos de sus bindings

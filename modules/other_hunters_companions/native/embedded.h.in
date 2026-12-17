@@ -1,0 +1,5 @@
+#pragma once
+#include <string_view>
+namespace other_hunters_companions::embedded {
+inline constexpr std::string_view hunters = R"RISE_HUNTERS(@HUNTERS_LUA@)RISE_HUNTERS";
+}

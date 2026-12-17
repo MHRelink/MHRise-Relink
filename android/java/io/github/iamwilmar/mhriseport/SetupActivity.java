@@ -11,6 +11,8 @@ import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.storage.StorageManager;
 import android.os.storage.StorageVolume;
 import android.provider.Settings;
@@ -23,6 +25,7 @@ import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
@@ -540,6 +543,41 @@ public final class SetupActivity extends Activity {
         first.requestFocus();
     }
 
+    private final Handler looseUi = new Handler(Looper.getMainLooper());
+    private AlertDialog looseProgress;
+    private final Runnable updateLooseProgress = new Runnable() {
+        private ProgressBar bar;
+
+        @Override public void run() {
+            if (isFinishing() || isDestroyed()) return;
+            String step = ModFiles.progress;
+            if (step != null) {
+                if (looseProgress == null) {
+                    bar = new ProgressBar(SetupActivity.this, null, android.R.attr.progressBarStyleHorizontal);
+                    looseProgress = new AlertDialog.Builder(SetupActivity.this)
+                            .setTitle(tr("Syncing loose natives", "正在同步散装 natives"))
+                            .setMessage(step).setView(bar).setCancelable(false).show();
+                }
+                int percent = ModFiles.percent;
+                bar.setIndeterminate(percent < 0);
+                if (percent >= 0) bar.setProgress(percent);
+                looseProgress.setMessage(percent < 0 ? step : step + " · " + percent + "%");
+            }
+            looseUi.postDelayed(this, 200);
+        }
+    };
+
+    private void dismissLooseProgress() {
+        looseUi.removeCallbacks(updateLooseProgress);
+        if (looseProgress != null) looseProgress.dismiss();
+        looseProgress = null;
+    }
+
+    @Override protected void onDestroy() {
+        dismissLooseProgress();
+        super.onDestroy();
+    }
+
     private void startGame() {
         File data = dataFolder(activeProfile);
         if (data == null || found == null || !found.ready() || found.profile != activeProfile) {
@@ -555,25 +593,64 @@ public final class SetupActivity extends Activity {
             }
             prefs.edit().putBoolean(migration, true).apply();
         }
-        try {
-            DumpScanner.writePaths(data, found);
-            syncActivePointers();
-            ModFiles.prepareForLaunch(data);
-        } catch (IOException e) {
-            showResult();
-            android.widget.Toast.makeText(this, tr("Could not prepare PC mod patches: ", "无法准备 PC MOD 补丁：") + e.getMessage(),
-                    android.widget.Toast.LENGTH_LONG).show();
-            return;
-        }
-        RiseOptionalModules.shaderPackBeforeLaunch(this, data, found, chinese, () -> {
-            if (isFinishing() || isDestroyed()) return;
-            RiseOptionalModules.prepareLaunch(this);
-            startActivity(new Intent(this, GameActivity.class));
-            overridePendingTransition(0, 0);
-            finish();
-        });
+        DumpScanner.Result game = found;
+        boolean useChinese = chinese;
+        showBusy(tr("PREPARING GAME…", "正在准备游戏…"), data.getPath());
+        new Thread(() -> {
+            IOException preparationFailure = null;
+            String looseMessage = null;
+            String looseFailure = null;
+            try {
+                DumpScanner.writePaths(data, game);
+                syncActivePointers();
+            } catch (IOException error) {
+                preparationFailure = error;
+            }
+            if (preparationFailure == null) {
+                looseUi.postDelayed(updateLooseProgress, 250);
+                try {
+                    looseMessage = RiseOptionalModules.syncLooseNatives(data);
+                } catch (IOException | RuntimeException error) {
+                    looseFailure = error.getMessage() == null ? error.toString() : error.getMessage();
+                } finally {
+                    looseUi.post(this::dismissLooseProgress);
+                }
+                try {
+                    ModFiles.prepareForLaunch(data);
+                } catch (IOException error) {
+                    preparationFailure = error;
+                }
+            }
+            final IOException failedPreparation = preparationFailure;
+            final String syncedLooseNatives = looseMessage;
+            final String failedLooseNatives = looseFailure;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (failedPreparation != null) {
+                    showResult();
+                    android.widget.Toast.makeText(this,
+                            tr("Could not prepare PC mod patches: ", "无法准备 PC MOD 补丁：") + failedPreparation.getMessage(),
+                            android.widget.Toast.LENGTH_LONG).show();
+                    return;
+                }
+                if (failedLooseNatives != null) {
+                    android.widget.Toast.makeText(this,
+                            tr("Loose natives sync skipped: ", "散装 natives 同步失败，继续启动：") + failedLooseNatives,
+                            android.widget.Toast.LENGTH_LONG).show();
+                } else if (syncedLooseNatives != null) {
+                    android.widget.Toast.makeText(this, syncedLooseNatives, android.widget.Toast.LENGTH_SHORT).show();
+                }
+                ShaderPack.init(getFilesDir());
+                RiseOptionalModules.shaderPackBeforeLaunch(this, data, game, useChinese, () -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    RiseOptionalModules.prepareLaunch(this);
+                    startActivity(new Intent(this, GameActivity.class));
+                    overridePendingTransition(0, 0);
+                    finish();
+                });
+            });
+        }, "PrepareGameLaunch").start();
     }
-
     // ---- files/ ---------------------------------------------------------------------------------------------------------
 
     private File saved(String name) {

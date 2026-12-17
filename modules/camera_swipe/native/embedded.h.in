@@ -1,0 +1,5 @@
+#pragma once
+#include <string_view>
+namespace camera_swipe::embedded {
+inline constexpr std::string_view script = R"RISE_CAMERA(@CAMERA_SWIPE_LUA@)RISE_CAMERA";
+} // namespace camera_swipe::embedded

@@ -82,7 +82,7 @@ uint32_t branch(const void* from, const void* to, uint32_t opcode) {
 extern "C" uintptr_t nier_tls_ensure_thread() { return ensure(); }
 
 void thread_start() { ensure(); }
-#ifdef MHRISE_LUA_DEBUG
+#if defined(MHRISE_LUA_DEBUG) || __has_include("widescreen_fov/native.h")
 const uintptr_t* observed_layout(size_t& words) {
     std::lock_guard lock(g_m);
     words=g_tpl.known ? (g_tpl.offset+g_tpl.total_size)/sizeof(uintptr_t) : 0;

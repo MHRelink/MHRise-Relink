@@ -11,6 +11,9 @@
 #include "nnsdk/nvn/driver.h"
 #include "nnsdk/nvn/nvn.h"
 #include "nnsdk/ini.h"
+#if __has_include("nvn_cpu_work/cmd_thread.h")
+#include "nvn_cpu_work/cmd_thread.h"
+#endif
 #if __has_include("mesa_cache/mesa_cache.h")
 #include "mesa_cache/mesa_cache.h"
 #endif
@@ -475,6 +478,10 @@ bool create(VkContext& c, bool system_driver) {
         c.draw_indexed_indirect_count = reinterpret_cast<PFN_vkCmdDrawIndexedIndirectCountKHR>(
             vkGetDeviceProcAddr(c.device, "vkCmdDrawIndexedIndirectCountKHR"));
         c.draw_indirect_count = reinterpret_cast<PFN_vkCmdDrawIndirectCountKHR>(vkGetDeviceProcAddr(c.device, "vkCmdDrawIndirectCountKHR"));
+#if __has_include("nvn_cpu_work/cmd_thread.h")
+        c.draw_indexed_indirect_count = cmd_thread_wrap_indexed_count(c.draw_indexed_indirect_count);
+        c.draw_indirect_count = cmd_thread_wrap_count(c.draw_indirect_count);
+#endif
     }
     if (const char* probe = getenv("NIER_SONDA_MEMORIA"); probe && *probe) probe_limits(c);
     return true;

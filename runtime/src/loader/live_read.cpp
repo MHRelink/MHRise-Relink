@@ -22,6 +22,7 @@
 #endif
 
 namespace rise {
+ReadFrame &live_frame(lua_State *L);
 namespace {
 constexpr char object_mt[] = "rise.sample.object";
 constexpr char released_mt[] = "rise.released.object";
@@ -242,7 +243,8 @@ void write_scalar(lua_State *L, int arg, ValueKind kind,
     int dim = kind == ValueKind::Vec2 ? 2 : kind == ValueKind::Vec3 ? 3 : 4;
     bool quat = kind == ValueKind::Quat;
     float data[4]{};
-    if (!mod_lua::read_components(L, arg, quat, data, dim))
+    if (lua_type(L, arg) != LUA_TUSERDATA || lua_rawlen(L, arg) != sizeof(data) ||
+        !mod_lua::read_components(L, arg, quat, data, dim))
       throw std::runtime_error("Incorrect vector or quaternion argument");
     auto n = dim * sizeof(float);
     slice(bytes, 0, n);
@@ -852,6 +854,152 @@ bool array_method(std::string_view name) {
          name == "get_elements" || name == "get_element" ||
          name == "get_Item" || name == "set_element" || name == "set_Item";
 }
+// Offsets in these compatibility methods are lookup keys, never addresses.
+struct NumericAccess {
+  std::string_view method;
+  int width;
+  ValueKind view;
+  std::string_view type, alternate{};
+
+  bool matches(Tdb &db, uint32_t id) const {
+    return db.find(type) == id || (!alternate.empty() && db.find(alternate) == id);
+  }
+};
+constexpr NumericAccess numeric_types[] = {
+    {"byte", 1, ValueKind::U8, "System.Byte"},
+    {"short", 2, ValueKind::I16, "System.Int16"},
+    {"ushort", 2, ValueKind::U16, "System.UInt16"},
+    {"dword", 4, ValueKind::U32, "System.Int32", "System.UInt32"},
+    {"qword", 8, ValueKind::I64, "System.Int64", "System.UInt64"},
+    {"float", 4, ValueKind::F32, "System.Single"},
+    {"double", 8, ValueKind::F64, "System.Double"},
+};
+
+// Select one enclosing field, including inherited fields. Reject even partial aliases.
+int numeric_field(Tdb &db, uint32_t type, lua_Integer offset, int width, bool write) {
+  auto size = read<uint32_t>(db.types, 72ull * type + 20);
+  if (offset < 16 || offset > size || width > size - offset)
+    throw std::runtime_error("Invalid numeric instance boundary");
+  int pos = -1;
+  const auto value_type = db.find("System.ValueType");
+  for (auto owner = type; owner; owner = db.parent(owner)) {
+    auto [first, count] = db.field_range(owner);
+    for (size_t i = first; i < first + count; ++i) {
+      auto field = db.field(i, owner);
+      if (field.flags & (0x10 | 0x40)) continue;
+      const auto start = db.field_offset_from_base(field);
+      if (start >= offset + width) continue;
+      if (!field.type || start < 16 || !value_type)
+        throw std::runtime_error("Unverified instance layout");
+      const int64_t length = isa(db, field.type, value_type)
+                                 ? read<uint32_t>(db.impl(72ull * field.type), 8)
+                                 : sizeof(uintptr_t);
+      if (length && start + length <= offset) continue;
+      if (start > offset || start + length < offset + width || start + length > size ||
+          pos >= 0 || (write && (field.flags & 0x20)))
+        throw std::runtime_error("Overlapping or read-only managed field");
+      pos = int(i);
+    }
+  }
+  if (pos < 0) throw std::runtime_error("No primitive field at this offset");
+  return pos;
+}
+
+void check_numeric_receiver(lua_State *L, ReadFrame &f, Object obj) {
+  if (&live_frame(L) != &f || !f.persistent || !obj.address || !obj.type || !obj.release ||
+      obj.release != f.main.addr(managed_runtime(f).release.rva) ||
+      !push_cached_live_object(L, obj.address))
+    throw std::runtime_error("Numeric access requires a retained live object");
+  const bool registered = lua_rawequal(L, 1, -1) &&
+                          static_cast<Object *>(lua_touserdata(L, -1))->release == obj.release;
+  lua_pop(L, 1);
+  if (!registered || actual_type(f.db, obj.address) != obj.type)
+    throw std::runtime_error("Managed receiver is not the current instance");
+  engine_context(f);
+}
+#if __has_include("lua_numeric_offsets/offsets.inl")
+#include "lua_numeric_offsets/offsets.inl"
+#endif
+int numeric_access(lua_State *L, ReadFrame &f, Object obj, const NumericAccess &access,
+                   int arg, bool write) {
+  check_numeric_receiver(L, f, obj);
+  if (lua_gettop(L) != arg + int(write) || !lua_isinteger(L, arg))
+    throw std::runtime_error("Expected an integer offset and the exact argument count");
+  const auto offset = lua_tointeger(L, arg);
+  const int value = write ? arg + 1 : 0;
+  if (write) {
+    if (lua_type(L, value) != LUA_TNUMBER)
+      throw std::runtime_error("Numeric argument required");
+    const auto n = lua_tonumber(L, value);
+    if (!std::isfinite(n) || (access.view == ValueKind::F32 && std::abs(n) > std::numeric_limits<float>::max()))
+      throw std::runtime_error("Number outside game type range");
+  }
+  auto &db = f.db;
+  const auto array = db.find("System.Array");
+  if (!array) throw std::runtime_error("Missing managed array metadata");
+  const bool is_array = isa(db, obj.type, array);
+  uint32_t type;
+  int pos = -1;
+  lua_Integer relative;
+  if (is_array) {
+    type = (read<uint64_t>(db.types, 72ull * obj.type + 8) >> 19) & id_mask;
+    if (!type || db.parent(obj.type) != array || !db.full_name(obj.type).ends_with("[]") ||
+        offset < 0x20 || obj.address > UINTPTR_MAX - 0x20)
+      throw std::runtime_error("Invalid managed array element boundary");
+    relative = offset - 0x20;
+  } else {
+    if (obj.type == db.find("System.String") || obj.type == db.find("System.IntPtr") ||
+        obj.type == db.find("System.UIntPtr") ||
+        obj.address > UINTPTR_MAX - read<uint32_t>(db.types, 72ull * obj.type + 20))
+      throw std::runtime_error("Invalid numeric receiver storage");
+    pos = numeric_field(db, obj.type, offset, access.width, write);
+    const auto owner = read<uint32_t>(db.fields, 8ull * pos) & id_mask;
+    const auto field = db.field(pos, owner);
+    type = field.type;
+    relative = offset - db.field_offset_from_base(field);
+  }
+  const auto width = read<uint32_t>(db.impl(72ull * type), 8);
+  if (!width || width > 8 || relative < 0)
+    throw std::runtime_error("Invalid numeric storage size");
+  if (is_array) {
+    // array_access checks the live length before calling the VM.
+    lua_pushinteger(L, relative / width);
+    lua_replace(L, arg);
+    relative %= width;
+  }
+  if (relative + access.width > width)
+    throw std::runtime_error("Numeric access crosses a storage boundary");
+  auto transfer = [&](int source) {
+    if (is_array)
+      return array_access(L, f, obj, source ? "set_element" : "get_element", arg);
+    return get_field(L, f, obj, {}, source, pos);
+  };
+#if __has_include("lua_numeric_offsets/offsets.inl")
+  // A partial update reads and replaces the entire scalar. Check its other bytes too.
+  if (!is_array && width != uint32_t(access.width))
+    numeric_field(db, obj.type, offset - relative, width, write);
+  return numeric_view(L, f, obj, type, width, relative, access, value, transfer);
+#else
+  // Without the module require the exact primitive, excluding enums and Char.
+  const auto base = db.find("System.ValueType");
+  if (!base || db.parent(type) != base || width != uint32_t(access.width) || !access.matches(db, type))
+    throw std::runtime_error("Numeric accessor does not match the managed primitive");
+  const auto kind = value_kind(db, type);
+  if (write) {
+    if (kind == ValueKind::U64 && lua_tonumber(L, value) < 0)
+      throw std::runtime_error("Number outside game type range");
+    uint8_t checked[8];
+    write_scalar(L, value, kind, checked);
+  }
+  const int results = transfer(value);
+  if (write) return 0;
+  if (results != 1 || lua_type(L, -1) != LUA_TNUMBER)
+    throw std::runtime_error("Expected a numeric value");
+  if (kind == ValueKind::U64 && (!lua_isinteger(L, -1) || lua_tointeger(L, -1) < 0))
+    throw std::runtime_error("UInt64 exceeds the Lua integer range");
+  return 1;
+#endif
+}
 // Rise 16.0.1 CoreHandle exposes the embedded core (+0x18) to its layers.
 // The core's tree pointer is at +8. Resolve node IDs anew on
 // each status read so a retained Lua handle never dereferences a retired node.
@@ -936,6 +1084,13 @@ int invoke(lua_State *L) {
       auto *count = reinterpret_cast<const uint32_t *>(obj.address + sizeof(uintptr_t));
       lua_pushinteger(L, __atomic_load_n(count, __ATOMIC_RELAXED));
       return 1;
+    }
+    if (name.starts_with("read_") || name.starts_with("write_")) {
+      const bool write = name.starts_with("write_");
+      const auto method = name.substr(write ? 6 : 5);
+      for (const auto &entry : numeric_types)
+        if (entry.method == method)
+          return numeric_access(L, f, obj, entry, arg, write);
     }
     if (name == "add_ref" || name == "release" || name == "force_release") {
       if (!f.persistent || !obj.release)

@@ -9,7 +9,8 @@ print in the runtime's log is FNV-1a over the code up to there, so a pack can be
   python rise_shader_pack.py ROMFS_FOLDER [DLC_ROMFS_FOLDER ...] [--out FOLDER] [--all] [--find PRINT ...]
 
 Give the DLC folders too (Sunbreak's shaders are in its own paks). The pack, rise_shaders.pack, has the compute shaders (the ones that stop the game when they first show up; with --all
-every stage), each once. Its report, rise_shader_pack.txt, goes with it. --find says whether those prints are there.
+every stage), each distinct code/constant/control variant once. Its report, rise_shader_pack.txt, goes with it.
+--find says whether those prints are there.
 Copy the pack to the port's data folder (where mhr.ini is): the runtime builds them into spirv.bin in the
 background.
 """
@@ -30,14 +31,22 @@ PACK_MAGIC = b"RSPK"
 PACK_VERSION = 1
 
 
-def print_of(control, code):
-    begin = struct.unpack_from("<I", control, 0x700)[0]
-    if not begin or begin > len(code):
-        return 0
-    h = 0xcbf29ce484222325
-    for b in code[:begin]:
+def fnv(h, data):
+    for b in data:
         h = ((h ^ b) * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
     return h
+
+
+def print_of(control, code):
+    begin, end = struct.unpack_from("<II", control, 0x700)
+    if not 0 < begin <= len(code) <= 16 << 20 or (end and not begin <= end <= len(code)):
+        return 0
+    return fnv(0xcbf29ce484222325, code[:begin])
+
+
+def variant_of(p, control, code):
+    begin, end = struct.unpack_from("<II", control, 0x700)
+    return fnv(fnv(p, code[begin:end]), control)
 
 
 def programs(data):
@@ -73,7 +82,8 @@ def main():
         for e in scan.read_pak(path)[0]:
             files[e.hash] = e
     handles, start = {}, time.time()
-    seen = {}  # print -> (stage, control, code)
+    seen = {}  # variant -> (print, stage, control, code)
+    prints = {}
     per_stage = collections.Counter()
     sdf_files = left_over = 0
     for n, e in enumerate(files.values(), 1):
@@ -89,8 +99,9 @@ def main():
         for stage, control, code in programs(data):
             per_stage[stage] += 1
             p = print_of(control, code)
-            if p and p not in seen:
-                seen[p] = (stage, control, code)
+            if p and stage in STAGES:
+                prints.setdefault(p, stage)
+                seen.setdefault(variant_of(p, control, code), (p, stage, control, code))
             found += 1
         if data.count(scan.CONTROL_MAGIC) > found:
             left_over += 1
@@ -99,27 +110,29 @@ def main():
     for h in handles.values():
         h.close()
 
-    say(f"{sdf_files} SDF files, {sum(per_stage.values())} programs, {len(seen)} different shaders")
+    say(f"{sdf_files} SDF files, {sum(per_stage.values())} programs, {len(seen)} variants, {len(prints)} different codes")
     if left_over:
         say(f"{left_over} SDF files with control sections not after their sizes (another layout inside)")
-    unique = collections.Counter(s for s, _, _ in seen.values())
+    unique = collections.Counter(s for _, s, _, _ in seen.values())
     for stage in sorted(per_stage):
-        size = sum(len(c) for s, _, c in seen.values() if s == stage)
+        size = sum(len(c) for _, s, _, c in seen.values() if s == stage)
         say(f"  {STAGES.get(stage, stage):<12} {per_stage[stage]:7} programs, {unique[stage]:6} different, "
             f"{size / 2**20:7.1f} MB of code")
-    computes = sorted(((len(c), p) for p, (s, _, c) in seen.items() if s == 5), reverse=True)
+    computes = sorted({(len(c), p) for p, s, _, c in seen.values() if s == 5}, reverse=True)
     say("The biggest compute shaders (print, code bytes):")
     for size, p in computes[:20]:
         say(f"  {p:016x} {size}")
     for text in args.find:
         p = int(text, 16)
-        say(f"{p:016x}: {STAGES.get(seen[p][0], seen[p][0]) + ' shader' if p in seen else 'not found'}")
+        say(f"{p:016x}: {STAGES[prints[p]] + ' shader' if p in prints else 'not found'}")
 
-    wanted = [(p, v) for p, v in seen.items() if args.all or v[0] == 5]
+    wanted = [v for v in seen.values() if args.all or v[1] == 5]
+    if not wanted or 12 + sum(16 + CONTROL_SIZE + len(v[3]) for v in wanted) > 1 << 30:
+        ap.error("no matching shaders, or pack exceeds the runtime's 1 GiB limit")
     pack = os.path.join(args.out, "rise_shaders.pack")
     with open(pack, "wb") as f:
         f.write(PACK_MAGIC + struct.pack("<II", PACK_VERSION, len(wanted)))
-        for p, (stage, control, code) in wanted:
+        for p, stage, control, code in wanted:
             f.write(struct.pack("<QII", p, stage, len(code)) + control + code)
     say(f"{pack}: {len(wanted)} shaders, {os.path.getsize(pack) / 2**20:.1f} MB")
     with open(os.path.join(args.out, "rise_shader_pack.txt"), "w") as f:

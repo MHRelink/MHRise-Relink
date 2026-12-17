@@ -13,6 +13,10 @@
 #include <cstring>
 
 #include "loader/imports.h"
+#if __has_include("crash_context/context.h")
+#include "crash_context/context.h"
+#define RISE_HAS_CRASH_CONTEXT 1
+#endif
 
 namespace {
 
@@ -56,6 +60,9 @@ void on_crash(int sig, siginfo_t* info, void* ctx) {
     fprintf(out, "pc %s\nlr %s\n", describe_addr(mc.pc).c_str(), describe_addr(mc.regs[30]).c_str());
     for (int r = 0; r < 29; r++) fprintf(out, "x%-2d %016llx%s", r, mc.regs[r], r % 4 == 3 ? "\n" : "  ");
     fprintf(out, "\nfp  %016llx  sp  %016llx\n", mc.regs[29], mc.sp);
+#ifdef RISE_HAS_CRASH_CONTEXT
+    crash_context::dump(out, mc.pc, mc.regs[30], mc.sp);
+#endif
     dump_recent_stubs(out);
     fprintf(out, "Backtrace (cadena de x29):\n");
     uint64_t fp = mc.regs[29];

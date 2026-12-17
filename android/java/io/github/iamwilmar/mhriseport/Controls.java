@@ -278,7 +278,7 @@ final class Controls {
         stickPress = prefs.getBoolean("toque_stick", stickPress);
         cameraSwipe = prefs.getBoolean("camera_swipe", cameraSwipe);
         buttonCameraSwipe = prefs.getBoolean("button_camera_swipe", buttonCameraSwipe);
-        swipeSpeed = prefs.getInt("swipe_speed", swipeSpeed);
+        swipeSpeed = clampInt(prefs.getInt("swipe_speed", swipeSpeed), 25, 500);
         autoZr = prefs.getBoolean("auto_zr", autoZr);
         floatingLeftStick = prefs.getBoolean("floating_left_stick", floatingLeftStick);
         androidBackOpensSettings = prefs.getBoolean("android_back_settings", androidBackOpensSettings);
@@ -648,7 +648,7 @@ final class Controls {
         stickPress = o.optBoolean("stickPress", stickPress);
         cameraSwipe = o.optBoolean("cameraSwipe", cameraSwipe);
         buttonCameraSwipe = o.optBoolean("buttonCameraSwipe", buttonCameraSwipe);
-        swipeSpeed = clampInt(o.optInt("swipeSpeed", swipeSpeed), 25, 300);
+        swipeSpeed = clampInt(o.optInt("swipeSpeed", swipeSpeed), 25, 500);
         touchDeadzone = clampInt(o.optInt("touchDeadzone", touchDeadzone), 0, 50);
         autoZr = o.optBoolean("autoZr", autoZr);
         floatingLeftStick = o.optBoolean("floatingLeftStick", floatingLeftStick);

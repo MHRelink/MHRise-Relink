@@ -129,6 +129,7 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 include(shader_translator.cmake)
 target_include_directories(nnsdk PRIVATE recompiler)
 target_link_libraries(nnsdk PRIVATE rise_shader_translator)
+include("${CMAKE_CURRENT_LIST_DIR}/../modules/lossless_dxbc/native.cmake" OPTIONAL)
 # Vulkan por punteros (volk, desde nvn/vk.h): sin enlazar libvulkan.so, para que el driver pueda ser el
 # del sistema o uno del usuario cargado con libadrenotools (nvn/driver.cpp). Las librerías de hooks de libadrenotools
 # (libhook_impl.so, libmain_hook.so, libfile_redirect_hook.so, libgsl_alloc_hook.so) van en la APK junto a libnnsdk.so.
@@ -214,9 +215,9 @@ if(MHRISE_LUA_DEBUG)
     src/loader/application_lua.cpp src/loader/quest_loader.cpp src/loader/lua_frame_gc.cpp src/loader/lua_values.cpp src/loader/mod_ui.cpp src/loader/lua_data.cpp
     src/loader/lua_native_hooks.cpp src/loader/lua_explorer.cpp src/loader/native_hook.cpp src/loader/native_hook.S)
   file(GLOB sound_sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/../modules/action_sound_fx/native/*.cpp")
-  # Independent loader-side Lua additions. Removing either directory removes its
+  # Independent loader-side Lua additions. Removing a directory removes its
   # source; tdb_lua's __has_include gates remove the matching registration call.
-  foreach(module other_hunters_companions widescreen_menu_map)
+  foreach(module other_hunters_companions widescreen_menu_map quest_icon_mappings camera_swipe)
     if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/../modules/${module}/native/CMakeLists.txt")
       add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../modules/${module}/native"
                        "optional_gameplay/${module}")

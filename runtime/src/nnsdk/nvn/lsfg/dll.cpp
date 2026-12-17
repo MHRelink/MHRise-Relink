@@ -9,6 +9,9 @@
 // caché en disco: leer y recorrer la DLL cuesta milisegundos y Eden la recorre igual en cada arranque.
 
 #include "nnsdk/nvn/lsfg/dll.h"
+#if __has_include("lossless_dxbc/dxbc.h")
+#include "lossless_dxbc/dxbc.h"
+#endif
 
 #include <unistd.h>
 
@@ -16,6 +19,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <optional>
 #include <span>
 #include <tuple>
@@ -38,9 +42,11 @@ constexpr uint32_t kResourceSubdirectoryFlag = 0x80000000, kResourceTypeRcdata =
 
 constexpr uint32_t kSpirvMagic = 0x07230203;
 constexpr size_t kSpirvHeaderWords = 5;
+constexpr size_t kMaxDllBytes = 64 * 1024 * 1024;
+constexpr size_t kMaxShaderBytes = 1024 * 1024;
 
 struct Section {
-    uint32_t virtual_address, virtual_size, raw_address, raw_size;
+    uint32_t virtual_address, raw_address, raw_size;
 };
 struct ResourceEntry {
     uint32_t id, offset;
@@ -74,44 +80,58 @@ std::optional<size_t> find_pe_header(const ImageReader& r) {
     return pe;
 }
 
-std::optional<size_t> find_data_directory(const ImageReader& r, size_t optional_header) {
+std::optional<size_t> find_resource_directory(const ImageReader& r, size_t optional_header, size_t optional_size) {
     uint16_t magic = 0;
     if (!r.read(optional_header, magic)) return std::nullopt;
-    if (magic == kPe32Magic) return optional_header + kDataDirectoryOffsetPe32;
-    if (magic == kPe32PlusMagic) return optional_header + kDataDirectoryOffsetPe32Plus;
-    return std::nullopt;
+    const size_t directories = magic == kPe32Magic ? kDataDirectoryOffsetPe32
+                               : magic == kPe32PlusMagic ? kDataDirectoryOffsetPe32Plus : 0;
+    const size_t entry = directories + kResourceDirectoryIndex * kDataDirectoryEntrySize;
+    uint32_t count = 0;
+    if (!directories || entry + kDataDirectoryEntrySize > optional_size ||
+        !r.read(optional_header + directories - sizeof(count), count) || count <= kResourceDirectoryIndex)
+        return std::nullopt;
+    return optional_header + entry;
 }
 
-bool read_sections(const ImageReader& r, size_t pe, std::vector<Section>& out) {
-    uint16_t count = 0, optional_size = 0;
-    if (!r.read(pe + 4 + 2, count) || !r.read(pe + 4 + kOptionalHeaderSizeOffset, optional_size)) return false;
+bool read_sections(const ImageReader& r, size_t pe, size_t optional_size, std::vector<Section>& out) {
+    uint16_t count = 0;
+    if (!r.read(pe + 4 + 2, count) || count == 0 || count > 96) return false;
     const size_t table = pe + 4 + kCoffHeaderSize + optional_size;
+    std::span<const uint8_t> section_headers;
+    if (!r.slice(table, count * kSectionHeaderSize, section_headers)) return false;
     for (size_t i = 0; i < count; i++) {
         const size_t o = table + i * kSectionHeaderSize;
         Section s{};
-        if (!r.read(o + 8, s.virtual_size) || !r.read(o + 12, s.virtual_address) || !r.read(o + 16, s.raw_size) ||
-            !r.read(o + 20, s.raw_address))
+        if (!r.read(o + 12, s.virtual_address) || !r.read(o + 16, s.raw_size) || !r.read(o + 20, s.raw_address))
             return false;
         out.push_back(s);
     }
     return true;
 }
 
-std::optional<size_t> rva_to_offset(std::span<const Section> sections, uint32_t rva) {
+bool slice_rva(const ImageReader& image, std::span<const Section> sections, uint32_t rva, uint32_t size,
+               std::span<const uint8_t>& out) {
     for (const Section& s : sections) {
-        const uint32_t span = std::max(s.virtual_size, s.raw_size);
-        if (span == 0 || rva < s.virtual_address) continue;
-        if (rva - s.virtual_address < span) return static_cast<size_t>(s.raw_address) + (rva - s.virtual_address);
+        if (rva < s.virtual_address) continue;
+        const uint32_t delta = rva - s.virtual_address;
+        if (delta >= s.raw_size || size > s.raw_size - delta) continue;
+        std::span<const uint8_t> raw;
+        if (!image.slice(s.raw_address, s.raw_size, raw)) return false;
+        out = raw.subspan(delta, size);
+        return true;
     }
-    return std::nullopt;
+    return false;
 }
 
 bool read_entries(const ImageReader& r, size_t directory, std::vector<ResourceEntry>& out) {
     uint16_t named = 0, ids = 0;
     if (!r.read(directory + kResourceNamedCountOffset, named) || !r.read(directory + kResourceIdCountOffset, ids))
         return false;
+    const size_t count = size_t{named} + ids;
+    std::span<const uint8_t> entries;
+    if (!r.slice(directory + kResourceDirectorySize, count * kResourceEntrySize, entries)) return false;
     out.clear();
-    for (size_t i = 0; i < size_t{named} + ids; i++) {
+    for (size_t i = 0; i < count; i++) {
         const size_t o = directory + kResourceDirectorySize + i * kResourceEntrySize;
         uint32_t name = 0, data = 0;
         if (!r.read(o, name) || !r.read(o + 4, data)) return false;
@@ -121,32 +141,39 @@ bool read_entries(const ImageReader& r, size_t directory, std::vector<ResourceEn
     return true;
 }
 
-bool read_leaf(const ImageReader& r, std::span<const Section> sections, size_t leaf, std::span<const uint8_t>& out) {
+bool read_leaf(const ImageReader& image, const ImageReader& directory, std::span<const Section> sections,
+               size_t leaf, std::span<const uint8_t>& out) {
     uint32_t rva = 0, size = 0;
-    if (!r.read(leaf, rva) || !r.read(leaf + 4, size) || size == 0) return false;
-    const std::optional<size_t> o = rva_to_offset(sections, rva);
-    return o && r.slice(*o, size, out);
+    if (!directory.read(leaf, rva) || !directory.read(leaf + 4, size) || !size || size > kMaxShaderBytes)
+        return false;
+    return slice_rva(image, sections, rva, size, out);
+}
+
+bool is_performance_id(uint32_t id) {
+    return id == shader::kMipmaps || id == shader::kGenerate || (id >= 280 && id <= 302);
 }
 
 // RT_RCDATA por id numérico (el primer idioma de cada uno).
-bool collect_rcdata(const ImageReader& r, std::span<const Section> sections, size_t base,
+bool collect_rcdata(const ImageReader& image, const ImageReader& directory, std::span<const Section> sections,
                     std::map<uint32_t, std::span<const uint8_t>>& out) {
     std::vector<ResourceEntry> types, names, languages;
-    if (!read_entries(r, base, types)) return false;
+    if (!read_entries(directory, 0, types)) return false;
     for (const ResourceEntry& type : types) {
         if (type.is_named || type.id != kResourceTypeRcdata || !type.is_directory) continue;
-        if (!read_entries(r, base + type.offset, names)) return false;
+        if (!read_entries(directory, type.offset, names)) return false;
         for (const ResourceEntry& name : names) {
-            if (name.is_named || !name.is_directory) continue;
-            if (!read_entries(r, base + name.offset, languages)) return false;
+            if (name.is_named || !name.is_directory ||
+                !(is_performance_id(name.id) || is_performance_id(name.id - shader::kOffsetFp16) ||
+                  is_performance_id(name.id - shader::kOffsetFp32)))
+                continue;
+            auto [resource, inserted] = out.try_emplace(name.id);
+            if (!inserted || !read_entries(directory, name.offset, languages)) continue;
             for (const ResourceEntry& language : languages) {
-                if (language.is_directory) continue;
-                std::span<const uint8_t> data;
-                if (!read_leaf(r, sections, base + language.offset, data)) continue;
-                out.insert_or_assign(name.id, data);
-                break;
+                if (!language.is_directory && read_leaf(image, directory, sections, language.offset, resource->second))
+                    break;
             }
         }
+        break;
     }
     return true;
 }
@@ -205,10 +232,15 @@ std::vector<uint32_t> performance_ids() {
 const char* dll_status_name(DllStatus s) {
     switch (s) {
         case DllStatus::Ok: return "bien";
+        case DllStatus::Translated: return "Direct3D shaders, translated to SPIR-V (32-bit)";
         case DllStatus::NotFound: return "no está";
         case DllStatus::Unreadable: return "no se puede leer";
+        case DllStatus::TooLarge: return "DLL exceeds 64 MiB";
         case DllStatus::NotPortableExecutable: return "no es un PE";
         case DllStatus::MissingShaders: return "faltan shaders";
+        case DllStatus::DirectXOnly:
+            return "only Direct3D shaders, which couldn't be translated here: use the Lossless.dll of Lossless Scaling's "
+                   "lsfg-vk beta branch (Steam: Properties, Betas)";
     }
     return "?";
 }
@@ -218,45 +250,53 @@ std::string find_dll() {
     const char* home = getenv("NIER_INTERNO");  // the one imported from the GPU driver screen (DriverActivity)
     const std::string candidates[] = {std::string(home && *home ? home : ".") + "/Lossless.dll",
                                       std::string(data ? data : ".") + "/lsfg/Lossless.dll",
-                                      "/storage/emulated/0/Download/Lossless.dll"};
+                                      "/storage/emulated/0/Download/Lossless.dll",
+                                      "/storage/emulated/0/Download/lsfg-vk.dll"};
     for (const std::string& path : candidates)
         if (access(path.c_str(), R_OK) == 0) return path;
     return {};
 }
 
-DllStatus load_shaders(const std::string& path, Modules& fp16, Modules& fp32, size_t* dll_bytes) {
+DllStatus load_shaders(const std::string& path, Modules& fp16, Modules& fp32, size_t* dll_bytes,
+                       std::string* translate_failed) {
     fp16.clear();
     fp32.clear();
-    FILE* f = fopen(path.c_str(), "rb");
-    if (!f) return access(path.c_str(), F_OK) == 0 ? DllStatus::Unreadable : DllStatus::NotFound;
+    if (dll_bytes) *dll_bytes = 0;
+    if (translate_failed) translate_failed->clear();
     std::vector<uint8_t> image;
-    if (fseek(f, 0, SEEK_END) == 0) {
-        const long size = ftell(f);
-        if (size > 0 && fseek(f, 0, SEEK_SET) == 0) {
-            image.resize(static_cast<size_t>(size));
-            if (fread(image.data(), 1, image.size(), f) != image.size()) image.clear();
-        }
+    {
+        const std::unique_ptr<FILE, decltype(&fclose)> file(fopen(path.c_str(), "rb"), fclose);
+        if (!file) return access(path.c_str(), F_OK) == 0 ? DllStatus::Unreadable : DllStatus::NotFound;
+        if (fseek(file.get(), 0, SEEK_END) != 0) return DllStatus::Unreadable;
+        const long size = ftell(file.get());
+        if (size <= 0) return DllStatus::Unreadable;
+        if (static_cast<unsigned long>(size) > kMaxDllBytes) return DllStatus::TooLarge;
+        if (fseek(file.get(), 0, SEEK_SET) != 0) return DllStatus::Unreadable;
+        image.resize(static_cast<size_t>(size));
+        if (fread(image.data(), 1, image.size(), file.get()) != image.size()) return DllStatus::Unreadable;
     }
-    fclose(f);
-    if (image.empty()) return DllStatus::Unreadable;
     if (dll_bytes) *dll_bytes = image.size();
 
     const ImageReader r(image);
     const std::optional<size_t> pe = find_pe_header(r);
     if (!pe) return DllStatus::NotPortableExecutable;
-    const std::optional<size_t> directory = find_data_directory(r, *pe + 4 + kCoffHeaderSize);
+    uint16_t optional_size = 0;
     std::vector<Section> sections;
-    if (!directory || !read_sections(r, *pe, sections)) return DllStatus::NotPortableExecutable;
-    uint32_t resource_rva = 0;
-    if (!r.read(*directory + kResourceDirectoryIndex * kDataDirectoryEntrySize, resource_rva) || !resource_rva)
+    if (!r.read(*pe + 4 + kOptionalHeaderSizeOffset, optional_size) || !read_sections(r, *pe, optional_size, sections))
+        return DllStatus::NotPortableExecutable;
+    const auto directory = find_resource_directory(r, *pe + 4 + kCoffHeaderSize, optional_size);
+    uint32_t resource_rva = 0, resource_size = 0;
+    if (!directory || !r.read(*directory, resource_rva) || !r.read(*directory + 4, resource_size) ||
+        !resource_rva || !resource_size)
         return DllStatus::MissingShaders;
-    const std::optional<size_t> base = rva_to_offset(sections, resource_rva);
-    if (!base) return DllStatus::NotPortableExecutable;
+    std::span<const uint8_t> resource_directory;
+    if (!slice_rva(r, sections, resource_rva, resource_size, resource_directory)) return DllStatus::NotPortableExecutable;
     std::map<uint32_t, std::span<const uint8_t>> resources;
-    if (!collect_rcdata(r, sections, *base, resources)) return DllStatus::MissingShaders;
+    if (!collect_rcdata(r, ImageReader(resource_directory), sections, resources)) return DllStatus::MissingShaders;
 
+    const auto ids = performance_ids();
     for (auto [offset, out] : {std::pair<uint32_t, Modules*>{shader::kOffsetFp16, &fp16}, {shader::kOffsetFp32, &fp32}}) {
-        for (uint32_t id : performance_ids()) {
+        for (uint32_t id : ids) {
             auto hit = resources.find(id + offset);
             std::vector<uint32_t> words;
             if (hit != resources.end()) words = adopt(hit->second);
@@ -267,7 +307,44 @@ DllStatus load_shaders(const std::string& path, Modules& fp16, Modules& fp32, si
             out->emplace(id, std::move(words));
         }
     }
-    return fp16.empty() && fp32.empty() ? DllStatus::MissingShaders : DllStatus::Ok;
+    const DllStatus native_status = fp16.empty() && fp32.empty() ? DllStatus::MissingShaders : DllStatus::Ok;
+    auto generate = resources.find(shader::kGenerate);
+    if (generate == resources.end() || generate->second.size() < 4 || memcmp(generate->second.data(), "DXBC", 4) != 0)
+        return native_status;
+    const DllStatus untranslated = native_status == DllStatus::Ok ? DllStatus::Ok : DllStatus::DirectXOnly;
+#if __has_include("lossless_dxbc/dxbc.h")
+    if (!dxbc_available()) return untranslated;
+    auto audit = [](const auto& words, std::string& why) {
+        std::string entry;
+        std::vector<int> bindings;
+        return audit_module(words, false, &entry, &bindings, &why);
+    };
+    // FrameGen can still try FP32 if native FP16 is disabled, crashes, or fails pipeline creation.
+    if (!fp32.empty() && std::all_of(fp32.begin(), fp32.end(), [&](const auto& shader) {
+            std::string why;
+            return audit(shader.second, why);
+        }))
+        return DllStatus::Ok;
+    Modules translated;
+    for (uint32_t id : ids) {
+        auto hit = resources.find(id);
+        std::vector<uint32_t> words;
+        std::string why;
+        if (hit != resources.end() && translate_dxbc(hit->second.data(), hit->second.size(), &words, &why)) {
+            renumber_bindings(words);
+            if (audit(words, why)) {
+                translated.emplace(id, std::move(words));
+                continue;
+            }
+        }
+        if (translate_failed) *translate_failed = "shader " + std::to_string(id) + ": " + (why.empty() ? "missing" : why);
+        return untranslated;
+    }
+    fp32.swap(translated);
+    return DllStatus::Translated;
+#else
+    return untranslated;
+#endif
 }
 
 bool audit_module(const std::vector<uint32_t>& w, bool float16, std::string* entry, std::vector<int>* bindings,
@@ -304,11 +381,12 @@ bool audit_module(const std::vector<uint32_t>& w, bool float16, std::string* ent
     std::map<uint32_t, uint32_t> pointee;     // puntero -> tipo apuntado
     std::map<uint32_t, Var> variables;
     entry->clear();
+    bool has_memory_model = false;
     size_t o = kSpirvHeaderWords;
     while (o < w.size()) {
         const uint32_t n = w[o] >> 16, op = w[o] & 0xffff;
         if (n == 0 || o + n > w.size()) return fail("SPIR-V cortado");
-        const uint32_t* a = &w[o + 1];
+        const uint32_t* a = w.data() + o + 1;  // OpFunctionEnd may have no operands at end-of-buffer.
         // Operandos mínimos de cada instrucción que se mira (con menos, el SPIR-V está roto).
         const uint32_t need = op == 25 ? 9 : op == 15 || op == 32 || op == 59 ? 4 : op == 14 || op == 71 ? 3 : 2;
         if (n < need && (op == 10 || op == 14 || op == 15 || op == 17 || op == 25 || op == 26 || op == 30 || op == 32 ||
@@ -322,15 +400,21 @@ bool audit_module(const std::vector<uint32_t>& w, bool float16, std::string* ent
                 }
                 break;
             case 10:  // OpExtension
-                return fail("pide una extensión de SPIR-V: " + std::string(reinterpret_cast<const char*>(a)));
-            case 14:  // OpMemoryModel: direccionamiento lógico, Simple o GLSL450 (no el modelo de Vulkan)
-                if (a[0] != 0 || a[1] > 1) {
+            case 15: {  // OpEntryPoint
+                const uint32_t skip = op == 10 ? 0 : 2;
+                const char* name = reinterpret_cast<const char*>(a + skip);
+                const auto* end = static_cast<const char*>(memchr(name, 0, (n - 1 - skip) * sizeof(uint32_t)));
+                if (!end) return fail("cadena SPIR-V sin terminador");
+                if (op == 10) return fail("pide una extensión de SPIR-V: " + std::string(name, end));
+                if (a[0] == 5 && entry->empty()) entry->assign(name, end);  // GLCompute
+                break;
+            }
+            case 14:  // OpMemoryModel: Logical GLSL450 only on this device.
+                if (has_memory_model || n != 3 || a[0] != 0 || a[1] != 1) {
                     snprintf(buf, sizeof buf, "modelo de memoria %u/%u", a[0], a[1]);
                     return fail(buf);
                 }
-                break;
-            case 15:  // OpEntryPoint
-                if (a[0] == 5 && entry->empty()) *entry = reinterpret_cast<const char*>(a + 2);  // GLCompute
+                has_memory_model = true;
                 break;
             case 71:  // OpDecorate
                 if (n >= 4 && a[1] == 33) binding_of[a[0]] = a[2];  // Binding
@@ -347,6 +431,7 @@ bool audit_module(const std::vector<uint32_t>& w, bool float16, std::string* ent
         }
         o += n;
     }
+    if (!has_memory_model) return fail("sin modelo de memoria SPIR-V");
     if (entry->empty()) return fail("sin punto de entrada de compute");
     bindings->assign(binding_of.size(), -1);
     for (auto [id, binding] : binding_of) {

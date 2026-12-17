@@ -105,6 +105,7 @@ struct Texture {
     // Único en toda la ejecución (nunca se reutiliza, al contrario que la dirección del objeto): clave de
     // las cachés de vistas. Cambia al reinicializar o finalizar la textura.
     uint64_t serial = 0;
+    uint64_t shape_key = 0;
     TextureDesc desc{};
     TextureLayout layout;
     uint8_t* storage = nullptr;  // memoria del juego donde están sus texels (si los sube la CPU)
@@ -153,6 +154,7 @@ struct Texture {
     bool mapping_changed = false;  // Atomic access after registration: MapVirtual can run on the streaming thread.
     uint64_t content_hash = 0;   // de su memoria al subirla: si cambia, el juego la ha reescrito
     uint64_t checked_frame = ~uint64_t{0};
+    uint8_t unchanged_checks = 0;
     float clear_color[4] = {};  // último ClearColor (para presentar antes de tener render real)
     bool cleared = false;
     // Last sampled descriptor for this allocation and resident mip.
@@ -402,6 +404,7 @@ struct DropStats {
     std::atomic<uint64_t> pipelines_async{0}, draws_skipped{0};     // mandadas al hilo y draws sin dibujar esperándolas
     std::atomic<uint64_t> pipelines_known{0}, pipelines_known_ns{0};  // already recorded: made in NvnSubmit, not on the threads
     std::atomic<uint64_t> translated_live{0}, translated_live_ns{0};  // traducciones (no de la caché) en NvnSubmit
+    std::atomic<int64_t> last_late_ns{0};
     std::atomic<uint64_t> prefetched{0}, prefetch_ns{0};             // las del hilo de la precarga
     std::mutex slow_mutex;      // el envío más lento del tramo (de 40 ms o más) y en qué se le fue el tiempo
     uint64_t slow_ns = 0;

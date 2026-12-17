@@ -48,12 +48,15 @@ final class GameShaderPackBuilder {
         check(cancel);
         File stateFile = new File(target.getPath() + ".state");
         Checkpoint checkpoint = readCheckpoint(stateFile);
+        RiseOptionalModules.ShaderPackVariantSupport variantSupport = RiseOptionalModules.shaderPackVariantSupport();
+        boolean variantMode = variantSupport != null;
         Set<Long> seen = new HashSet<>();
         boolean resumed = checkpoint != null && checkpoint.source.equals(source) && target.isFile()
                 && checkpoint.rows <= rows.size();
         if (resumed) {
             try {
-                seen = ShaderPack.resumePrints(target, checkpoint.shaders);
+                seen = variantMode ? ShaderPack.resumeVariants(target, checkpoint.shaders)
+                        : ShaderPack.resumePrints(target, checkpoint.shaders);
             } catch (IOException | RuntimeException invalidCheckpoint) {
                 resumed = false;
             }
@@ -63,12 +66,12 @@ final class GameShaderPackBuilder {
                 throw new IOException("Cannot replace incomplete shader pack");
             Files.deleteIfExists(stateFile.toPath());
             try (RandomAccessFile out = new RandomAccessFile(target, "rw")) {
-                out.writeBytes("RSPK");
-                out.writeInt(Integer.reverseBytes(1));
+                out.writeBytes(ShaderPack.MAGIC);
+                out.writeInt(Integer.reverseBytes(ShaderPack.VERSION));
                 out.writeInt(0);
                 out.getFD().sync();
             }
-            checkpoint = new Checkpoint(source, 0, 0, 0);
+            checkpoint = new Checkpoint(source, 0, 0, 0, variantMode);
             writeCheckpoint(stateFile, checkpoint);
         }
         int index = checkpoint.rows, skipped = checkpoint.skipped, lastPercent = -1;
@@ -86,7 +89,7 @@ final class GameShaderPackBuilder {
                     catch (IOException damagedOrUnsupported) { skipped++; data = null; }
                     if (data != null) {
                         start = out.getFilePointer();
-                        writePrograms(data, out, seen, cancel);
+                        writePrograms(data, out, seen, cancel, variantSupport);
                     }
                 } catch (InterruptedIOException cancelled) {
                     // A single SDF can have already emitted several records when cancelled.
@@ -103,7 +106,7 @@ final class GameShaderPackBuilder {
                 int next = (int) (100L * index / rows.size());
                 if (next != lastPercent) progress.accept(lastPercent = next);
             }
-            if (seen.isEmpty()) throw new IOException("No eligible compute shaders found (" + skipped + " unreadable entries)");
+            if (seen.isEmpty()) throw new IOException("No eligible shaders found (" + skipped + " unreadable entries)");
         }
         check(cancel);
         return skipped + skippedDlc;
@@ -150,15 +153,17 @@ final class GameShaderPackBuilder {
             out.getFD().sync();
             out.seek(end);
         }
-        Checkpoint next = new Checkpoint(previous.source, rows, shaders, skipped);
+        Checkpoint next = new Checkpoint(previous.source, rows, shaders, skipped, previous.variantMode);
         writeCheckpoint(stateFile, next);
         return next;
     }
 
+    // v3 includes all stages and small compute shaders; older variant checkpoints omit them.
     private static void writeCheckpoint(File path, Checkpoint checkpoint) throws IOException {
         File temp = new File(path.getPath() + ".tmp");
         if (temp.isFile() || Files.isSymbolicLink(temp.toPath())) Files.delete(temp.toPath());
-        byte[] bytes = ("v1\nsource=" + checkpoint.source + "\nrows=" + checkpoint.rows + "\nshaders="
+        String version = checkpoint.variantMode ? "v3" : "v1";
+        byte[] bytes = (version + "\nsource=" + checkpoint.source + "\nrows=" + checkpoint.rows + "\nshaders="
                 + checkpoint.shaders + "\nskipped=" + checkpoint.skipped + "\n").getBytes(java.nio.charset.StandardCharsets.US_ASCII);
         try (FileOutputStream out = new FileOutputStream(temp)) {
             out.write(bytes);
@@ -173,6 +178,7 @@ final class GameShaderPackBuilder {
     }
 
     private static Checkpoint readCheckpoint(File path) {
+        boolean variantMode = RiseOptionalModules.shaderPackVariantSupport() != null;
         if (!path.isFile() || path.length() > MAX_CHECKPOINT_BYTES) return null;
         try {
             byte[] bytes = new byte[MAX_CHECKPOINT_BYTES + 1];
@@ -191,20 +197,21 @@ final class GameShaderPackBuilder {
             if (length > MAX_CHECKPOINT_BYTES || length == 0 || bytes[length - 1] != '\n') return null;
             String text = new String(bytes, 0, length, java.nio.charset.StandardCharsets.US_ASCII);
             String[] lines = text.split("\n");
-            if (lines.length != 5 || !"v1".equals(lines[0]) || !lines[1].matches("source=[0-9a-f]{64}")
+            String expectedVersion = variantMode ? "v3" : "v1";
+            if (lines.length != 5 || !expectedVersion.equals(lines[0]) || !lines[1].matches("source=[0-9a-f]{64}")
                     || !lines[2].matches("rows=(?:0|[1-9][0-9]{0,5})")
                     || !lines[3].matches("shaders=(?:0|[1-9][0-9]{0,9})")
                     || !lines[4].matches("skipped=(?:0|[1-9][0-9]{0,5})")) return null;
             int rows = Integer.parseInt(lines[2].substring(5));
             int shaders = Integer.parseInt(lines[3].substring(8));
             int skipped = Integer.parseInt(lines[4].substring(8));
-            long maxShaders = (ShaderPack.MAX_BYTES - 12) / (16L + ShaderPack.CONTROL + ShaderPack.WARM_MIN);
-            if (rows > MAX_ENTRIES || skipped > rows || shaders > maxShaders
+            long maxShaders = (ShaderPack.MAX_BYTES - 12) / (16L + ShaderPack.CONTROL + (variantMode ? 1 : ShaderPack.WARM_MIN));
+            if (rows > MAX_ENTRIES || skipped > rows || shaders > MAX_ENTRIES || shaders > maxShaders
                     || (rows == 0 && (shaders != 0 || skipped != 0))) return null;
             String source = lines[1].substring(7);
-            if (!text.equals("v1\nsource=" + source + "\nrows=" + rows + "\nshaders=" + shaders
+            if (!text.equals(expectedVersion + "\nsource=" + source + "\nrows=" + rows + "\nshaders=" + shaders
                     + "\nskipped=" + skipped + "\n")) return null;
-            return new Checkpoint(source, rows, shaders, skipped);
+            return new Checkpoint(source, rows, shaders, skipped, variantMode);
         } catch (IOException | RuntimeException invalid) {
             return null;
         }
@@ -226,8 +233,10 @@ final class GameShaderPackBuilder {
     private static final class Checkpoint {
         final String source;
         final int rows, shaders, skipped;
-        Checkpoint(String source, int rows, int shaders, int skipped) {
+        final boolean variantMode;
+        Checkpoint(String source, int rows, int shaders, int skipped, boolean variantMode) {
             this.source = source; this.rows = rows; this.shaders = shaders; this.skipped = skipped;
+            this.variantMode = variantMode;
         }
     }
 
@@ -236,33 +245,43 @@ final class GameShaderPackBuilder {
     }
 
     private static void writePrograms(byte[] data, RandomAccessFile out, Set<Long> seen,
-                                      BooleanSupplier cancel) throws IOException {
+                                      BooleanSupplier cancel, RiseOptionalModules.ShaderPackVariantSupport variantSupport)
+            throws IOException {
         ByteBuffer b = RisePak.le(data);
         int ctrl = ShaderPack.CONTROL;
         for (int at = 8; at <= data.length - ctrl; at += 4) {
             if ((at & 0xffff) == 8) check(cancel);
-            if (b.getInt(at) != CONTROL_MAGIC || b.getInt(at - 8) != ctrl || b.getInt(at + 0x714) != 5) continue;
+            if (b.getInt(at) != CONTROL_MAGIC || b.getInt(at - 8) != ctrl) continue;
+            int stage = b.getInt(at + 0x714);
+            if (stage < 0 || stage > 5 || (variantSupport == null && stage != 5)) continue;
             int size = b.getInt(at - 4), begin = b.getInt(at + 0x700), end = b.getInt(at + 0x704);
-            if (size < ShaderPack.WARM_MIN || size > ShaderPack.MAX_CODE || size > data.length - at - ctrl
+            if (size < (variantSupport == null ? ShaderPack.WARM_MIN : 1)
+                    || size > ShaderPack.MAX_CODE || size > data.length - at - ctrl
                     || begin <= 0 || begin > size || (end != 0 && (end < begin || end > size))) continue;
             long print = 0xcbf29ce484222325L;
             for (int i = at + ctrl; i < at + ctrl + begin; i++) {
                 if ((i & 0xffff) == 0) check(cancel);
                 print = (print ^ (data[i] & 255)) * 0x100000001b3L;
             }
-            if (print == 0 || !seen.add(print)) continue;
-            if (out.getFilePointer() + 16L + ctrl + size > ShaderPack.MAX_BYTES)
-                throw new IOException("Shader pack exceeds the 1 GiB limit");
+            if (print == 0) continue;
+            long identity = print;
+            if (variantSupport != null) {
+                try { identity = variantSupport.fromSdf(print, data, at, at + ctrl, size); }
+                catch (IOException invalidBounds) { continue; }
+            }
+            if (seen.contains(identity)) continue;
+            if (seen.size() >= MAX_ENTRIES || out.getFilePointer() > ShaderPack.MAX_BYTES - (16L + ctrl + size))
+                throw new IOException("Shader pack exceeds the size limit");
             out.writeLong(Long.reverseBytes(print));
-            out.writeInt(Integer.reverseBytes(5));
+            out.writeInt(Integer.reverseBytes(stage));
             out.writeInt(Integer.reverseBytes(size));
             out.write(data, at, ctrl + size);
+            seen.add(identity);
             at += ctrl + ((size + 3) & ~3) - 4;
         }
     }
 
     private static final class PakReader implements Closeable {
-        private final Inflater inflater = new Inflater(true);
         private final byte[] tag = new byte[4], chunk = new byte[32 << 10];
         private final ByteBuffer input = ByteBuffer.allocateDirect(chunk.length), output = ByteBuffer.allocateDirect(chunk.length);
         private File pak;
@@ -288,7 +307,6 @@ final class GameShaderPackBuilder {
                 return data;
             }
             if (codec == 1) {
-                inflater.reset();
                 InputStream slice = new InputStream() {
                     @Override public int read(byte[] b, int off, int len) throws IOException {
                         if (len == 0) return 0;
@@ -304,15 +322,17 @@ final class GameShaderPackBuilder {
                         return file.readUnsignedByte();
                     }
                 };
-                // Android closes the supplied inflater with the stream. PakReader owns it across entries.
-                DataInputStream in = new DataInputStream(new InflaterInputStream(slice, inflater, 8192));
-                in.readFully(tag);
-                byte[] data = body(e);
-                if (data != null) {
-                    in.readFully(data, tag.length, data.length - tag.length);
-                    if (in.read() != -1) throw new IOException("PAK entry exceeds its declared size");
-                }
-                return data;
+                // Android can close the inflater with the stream; an ended inflater cannot be reset.
+                Inflater inflater = new Inflater(true);
+                try (DataInputStream in = new DataInputStream(new InflaterInputStream(slice, inflater, 8192))) {
+                    in.readFully(tag);
+                    byte[] data = body(e);
+                    if (data != null) {
+                        in.readFully(data, tag.length, data.length - tag.length);
+                        if (in.read() != -1) throw new IOException("PAK entry exceeds its declared size");
+                    }
+                    return data;
+                } finally { inflater.end(); }
             }
             long a = Archive.readNew();
             try {
@@ -364,7 +384,6 @@ final class GameShaderPackBuilder {
         }
 
         @Override public void close() throws IOException {
-            inflater.end();
             if (file != null) file.close();
         }
     }

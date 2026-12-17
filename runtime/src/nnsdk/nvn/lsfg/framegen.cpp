@@ -76,7 +76,7 @@ struct Slot {
     VkSemaphore acquired = VK_NULL_HANDLE;
     VkFence done = VK_NULL_HANDLE;
     bool pending = false, timed = false;
-    const Generator* chain = nullptr;  // la cadena que usa este envío (no se suelta hasta que acabe)
+    const Generator* chain = nullptr;  // shared by the main submit and its extra pictures until the slot is reused or reaped
 };
 
 class FrameGen {
@@ -118,7 +118,9 @@ private:
     void log_stats(Clock::time_point now);
     bool record_lsfg(int index, const Texture& t, const VkRect2D& crop, uint64_t n, bool generate);
     bool record_blit(hud::Uploads& uploads, VkCommandBuffer blit, const Window& w, VkImage image);
+#if !NVN_LSFG_GPU_TIMESTAMP
     bool wait_generations(uint64_t timeout_ns);
+#endif
     int64_t refresh_ns(const Window& w);
     void present_extras(Window& w, Slot& s, uint64_t n, int m, int64_t first_desired_ns);
     int multiplier_ = 2, wanted_ = 2, wanted_frames_ = 0;  // pictures per real frame, the real one included
@@ -274,7 +276,9 @@ void FrameGen::collect(int index) {
         }
     }
     s.pending = s.timed = false;
+#if !NVN_LSFG_GPU_TIMESTAMP
     s.chain = nullptr;
+#endif
 }
 
 void FrameGen::poll_slots() {
@@ -301,6 +305,33 @@ void FrameGen::retire() {
 }
 
 void FrameGen::reap(bool wait) {
+#if NVN_LSFG_GPU_TIMESTAMP
+    if (!retired_) return;
+    VkFence fences[kSlots * (1 + kMaxExtra)];
+    uint32_t n = 0;
+    for (const Slot& s : slots_) {
+        if (s.chain != retired_) continue;
+        if (s.pending) fences[n++] = s.done;
+        // The main fence can signal while an extra picture is still reading the chain.
+        for (const Extra& e : s.extra)
+            if (e.pending) fences[n++] = e.done;
+    }
+    if (n) {
+        VkResult r = vkWaitForFences(vk()->device, n, fences, VK_TRUE, wait ? kRetireWaitNs : 0);
+        if (r == VK_TIMEOUT) return;
+        if (r != VK_SUCCESS) return disable(std::string("vkWaitForFences: ") + vk_result_name(r));
+    }
+    for (int i = 0; i < kSlots; i++) {
+        Slot& s = slots_[i];
+        if (s.chain != retired_) continue;
+        if (s.pending) collect(i);
+        for (Extra& e : s.extra) e.pending = false;
+        s.chain = nullptr;
+    }
+    delete retired_;
+    retired_ = nullptr;
+    NVN_LOG("lsfg: cadena liberada\n");
+#else
     if (!retired_) return;
     VkFence fences[kSlots * (1 + kMaxExtra)];
     uint32_t n = 0;
@@ -323,6 +354,7 @@ void FrameGen::reap(bool wait) {
     delete retired_;
     retired_ = nullptr;
     NVN_LOG("lsfg: cadena liberada\n");
+#endif
 }
 
 void FrameGen::start_job(VkExtent2D extent, VkFormat format, float flow) {
@@ -427,6 +459,9 @@ void FrameGen::poll_job() {
             chain->name()[0] == 'L' ? variant_ : "Vulkan 1.1", chain->images(),
             chain->bytes() / 1048576.0, chain->sets(), took);
     chain_ = chain.release();
+#if NVN_LSFG_GPU_TIMESTAMP
+    if (chain_->name()[0] == 'L') chain_time_ = 0.5f;  // Default time of the new LSFG chain.
+#endif
     state_ = State::Ready;
     warm_ = 0;
 }
@@ -445,8 +480,10 @@ bool FrameGen::compile(std::string* why, bool* missing) {
     Modules fp16, fp32;
     size_t bytes = 0;
     const Clock::time_point t0 = Clock::now();
-    if (DllStatus s = load_shaders(path, fp16, fp32, &bytes); s != DllStatus::Ok) {
-        *why = path + ": " + dll_status_name(s);
+    std::string reason;
+    const DllStatus s = load_shaders(path, fp16, fp32, &bytes, &reason);
+    if (s != DllStatus::Ok && s != DllStatus::Translated) {
+        *why = path + ": " + dll_status_name(s) + (reason.empty() ? "" : ": " + reason);
         return false;
     }
     NVN_LOG("lsfg: %s (%zu KB): %zu shaders FP16 y %zu FP32 en %.0f ms\n", path.c_str(), bytes >> 10, fp16.size(),
@@ -745,17 +782,15 @@ void FrameGen::present(Window& w, ResourceRef<Texture> source, int64_t lead_ns) 
     const uint64_t n = warm_;
     bool generate = false;
     uint32_t image = 0;
-    // The first picture's time (1 / m; 0.5 for 2x). LSFG's constants can only change once the GPU is done with the
-    // last generation; if that takes too long, this frame goes without.
+    // The first picture's time (1 / m; 0.5 for 2x). Only the legacy LSFG mapped write needs a CPU wait.
     const float t0 = 1.0f / static_cast<float>(std::max(m, 2));
     bool timed = true;
     if (n >= kWarmFrames && t0 != chain_time_) {
-        if (chain_->name()[0] == 'L' && !wait_generations(kSlotWaitNs)) {
-            timed = false;
-            skip_busy_++;
-        } else if (chain_->set_time(t0)) {
-            chain_time_ = t0;
-        }
+#if !NVN_LSFG_GPU_TIMESTAMP
+        timed = chain_->name()[0] != 'L' || wait_generations(kSlotWaitNs);
+        if (!timed) skip_busy_++;
+#endif
+        if (timed && chain_->set_time(t0)) chain_time_ = t0;
     }
     if (n >= kWarmFrames && timed) {
         VkResult r = vkAcquireNextImageKHR(c->device, w.swapchain, kAcquireNs, s.acquired, VK_NULL_HANDLE, &image);
@@ -812,7 +847,8 @@ void FrameGen::present(Window& w, ResourceRef<Texture> source, int64_t lead_ns) 
     if (m > 2) present_extras(w, s, n, m, desired_ns);
 }
 
-// Every submit still reading the generator (the GPU has to be done before LSFG's constants change)
+#if !NVN_LSFG_GPU_TIMESTAMP
+// Wait for submissions still reading the legacy mapped constants.
 bool FrameGen::wait_generations(uint64_t timeout_ns) {
     VkFence fences[kSlots * (1 + kMaxExtra)];
     uint32_t count = 0;
@@ -823,6 +859,7 @@ bool FrameGen::wait_generations(uint64_t timeout_ns) {
     }
     return !count || vkWaitForFences(vk()->device, count, fences, VK_TRUE, timeout_ns) == VK_SUCCESS;
 }
+#endif
 
 // How long the screen shows each picture (VK_GOOGLE_display_timing's refresh cycle; 60 Hz without it)
 int64_t FrameGen::refresh_ns(const Window& w) {
@@ -848,11 +885,15 @@ int64_t FrameGen::refresh_ns(const Window& w) {
 // real frame follows as always.
 void FrameGen::present_extras(Window& w, Slot& s, uint64_t n, int m, int64_t first_desired_ns) {
     VkContext* c = vk();
+#if !NVN_LSFG_GPU_TIMESTAMP
     const bool lsfg = chain_->name()[0] == 'L';
+#endif
     for (int k = 2; k < m && k - 2 < kMaxExtra; k++) {
         Extra& e = s.extra[k - 2];
+#if !NVN_LSFG_GPU_TIMESTAMP
         const VkFence before = k == 2 ? s.done : s.extra[k - 3].done;
         if (lsfg && vkWaitForFences(c->device, 1, &before, VK_TRUE, kSlotWaitNs) != VK_SUCCESS) return;
+#endif
         if (!chain_->set_time(static_cast<float>(k) / static_cast<float>(m))) return;
         chain_time_ = static_cast<float>(k) / static_cast<float>(m);
         uint32_t image = 0;

@@ -44,6 +44,14 @@
 #include <unordered_map>
 
 #include "nnsdk/nvn/astc.h"
+#if __has_include("nvn_executor_139/compute_async.h")
+#include "nvn_executor_139/compute_async.h"
+#define NVN_HAS_EXECUTOR_139_COMPUTE 1
+#endif
+#if __has_include("nvn_executor_139/mirror_gpu_parts.h")
+#include "nvn_executor_139/mirror_gpu_parts.h"
+#define NVN_HAS_EXECUTOR_139_MIRROR_GPU_PARTS 1
+#endif
 #if defined(NVN_HAS_ASTC_GPU_SELF_TEST)
 #include "nnsdk/nvn/astc_gpu_self_test.h"
 #endif
@@ -53,11 +61,23 @@
 #include "nnsdk/nvn/driver_pipeline_cache.h"
 #include "nnsdk/nvn/pipeline_compiler.h"
 #include "nnsdk/nvn/queue_state.h"
+#if __has_include("nvn_cpu_work/executor_state.h")
+#include "nvn_cpu_work/executor_state.h"
+#define NVN_HAS_CPU_WORK 1
+#endif
+#if __has_include("nvn_cpu_work/cmd_thread.h")
+#include "nvn_cpu_work/cmd_thread.h"
+#define NVN_HAS_CMD_THREAD 1
+#endif
 #include "nnsdk/nvn/count_check.h"
 #include "nnsdk/nvn/filters.h"
 #include "nnsdk/watch.h"
 #include "nnsdk/nvn/present_image.h"
 #include "nnsdk/nvn/mhgu_display.h"
+#if __has_include("widescreen_fov/hud.h")
+#include "widescreen_fov/hud.h"
+#define NVN_HAS_WIDESCREEN_FOV_HUD 1
+#endif
 #include "nnsdk/nvn/sampler_compat.h"
 #include "nnsdk/nvn/depth_bias_compat.h"
 #include "nnsdk/nvn/depth_format_compat.h"
@@ -74,6 +94,19 @@
 #include "nnsdk/ini.h"
 #if __has_include("hud_probe/hud_probe.h")
 #include "hud_probe/hud_probe.h"
+#endif
+
+extern "C" int64_t nnosGetSystemTick();
+
+#ifdef NVN_HAS_WIDESCREEN_FOV_HUD
+// The loader, draws and touch must use the same choice for the lifetime of the game window.
+extern "C" __attribute__((visibility("default"))) bool nnsdk_stretch_hud() {
+    static const bool stretch = nnsdk::ini::on("hud_stretch");
+    return stretch;
+}
+extern "C" __attribute__((visibility("default"))) void nnsdk_stretch_radial(float geometry[6]) {
+    if (geometry && nnsdk_stretch_hud()) widescreen_fov::stretch_radial(geometry);
+}
 #endif
 
 namespace nvn {
@@ -837,6 +870,9 @@ public:
         uint64_t lookups = 0, hashes = 0, hash_bytes = 0, hash_ns = 0, watched = 0;
     };
     Prof* prof = nullptr;
+#if defined(NVN_HAS_CPU_WORK)
+    bool spread = false;  // Only explicitly opted-in stable vertices/indices may skip a submit.
+#endif
 
     // Devuelve la entrada vigente para [address, address+size), o nullptr si el rango es dinámico o
     // no cabe. index_type >= 0: índices (los de 8 bits se amplían a 16) y se guarda el índice máximo.
@@ -846,6 +882,12 @@ public:
         Entry& e = entry(address, (uint64_t{static_cast<uint32_t>(index_type + 1)} << 56) | size);
         if (e.dynamic) return nullptr;
         if (e.buffer && e.checked == submit) return &e;
+#if defined(NVN_HAS_CPU_WORK)
+        if (e.buffer && !e.watched && cpu_work::spread_check(spread, e.stable, submit, address >> 8)) {
+            e.checked = submit;
+            return &e;
+        }
+#endif
         if (e.buffer && e.watched && watch) {  // vigilada: sin páginas escritas desde la última revisión, sigue igual
             watch_runs_.clear();
             nnsdk::watch::collect(address, size, e.watch_keys, &watch_runs_);
@@ -1645,6 +1687,10 @@ private:
     VkPipeline bound_graphics_ = VK_NULL_HANDLE;  // el enlazado en cmd_
     VkPipeline bound_compute_ = VK_NULL_HANDLE;
     void bind_compute_pipeline(VkPipeline pipeline) {
+#if defined(NVN_HAS_CPU_WORK)
+        if (pipeline != bound_compute_) cpu_.compute = {};
+        if (!cpu_.compute_skip) bound_compute_ = VK_NULL_HANDLE;
+#endif
         if (pipeline == bound_compute_) return;
         vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
         bound_compute_ = pipeline;
@@ -1722,6 +1768,9 @@ private:
     void wait_all();
     void finish(bool wait);
     QueueState st_;
+#if defined(NVN_HAS_CPU_WORK)
+    cpu_work::State cpu_;
+#endif
     bool targets_changed_ = true;
     bool in_render_pass_ = false;
     VkExtent2D rp_extent_{};
@@ -1970,10 +2019,15 @@ private:
             }
         }
         void clear() { epoch_++; }
+        uint64_t epoch() const { return epoch_; }
         // La CPU (el ejecutor, por un comando) reescribió [address, address + size): las copias que lo tocan, fuera.
         void invalidate(uint64_t address, uint64_t size) {
+#if defined(NVN_HAS_CPU_WORK)
+            stamps_.invalidate(address, size);
+#else
             for (uint64_t p = address >> kPageShift, end = (address + std::max<uint64_t>(size, 1) - 1) >> kPageShift; p <= end; p++)
                 writes_[page_slot(p)]++;
+#endif
             invalidations_++;
         }
 
@@ -1987,6 +2041,10 @@ private:
             uint64_t h = (address ^ (size * 0x9E3779B97F4A7C15ULL)) * 0xff51afd7ed558ccdULL;
             return static_cast<size_t>(h >> 51) & (kSize - 1);
         }
+#if defined(NVN_HAS_CPU_WORK)
+        cpu_work::CopyStamps stamps_;
+        uint64_t stamp(uint64_t address, uint64_t size) const { return stamps_.stamp(address, size); }
+#else
         static size_t page_slot(uint64_t page) { return static_cast<size_t>((page * 0x9E3779B97F4A7C15ULL) >> 50); }
         uint64_t stamp(uint64_t address, uint64_t size) const {
             uint64_t sum = 0;
@@ -1994,8 +2052,11 @@ private:
                 sum += writes_[page_slot(p)];
             return sum;
         }
+#endif
         std::vector<Slot> slots_ = std::vector<Slot>(kSize);
+#if !defined(NVN_HAS_CPU_WORK)
         std::vector<uint32_t> writes_ = std::vector<uint32_t>(kPageSlots);  // escrituras por página (por hash)
+#endif
         uint64_t epoch_ = 1, invalidations_ = 0;
     };
     CopiedTable copied_;
@@ -2167,6 +2228,11 @@ private:
         it->second.written = submitted_.load(std::memory_order_relaxed) + 1;
         it->second.revision = ++overlay_revision_;
         it->second.writers |= writer;
+#if defined(NVN_HAS_EXECUTOR_139_MIRROR_GPU_PARTS)
+        // A graphics writer can share this draw with a wider read. Finish binding the
+        // pre-draw data first, then invalidate the affected mirrors after the draw.
+        if (writer == kWrittenByCompute) gpu_wrote_mirrors(it->first, it->second.size);
+#endif
         note_gpu_write_vs_mirrors(it->first, it->second.size, writer == kWrittenByCompute ? "SSBO de compute" : "SSBO de un draw");
         if (vigilar_nan_) {  // DEPURACIÓN
             Provenance& p = provenance_[it->first];
@@ -2198,7 +2264,6 @@ private:
         bool watched = false;         // con vigilancia de escrituras (nnsdk/watch.h): sin hashes
         uint64_t checked = 0;         // submit_index_ de la última revisión
         uint64_t used_frame = 0, used_submit = 0;  // último frame y envío de Vulkan que lo usaron (para soltarlo)
-        bool unread = false;  // revisado por preload_mirrors y sin leer aún en este envío (ver cpu_wrote_mirrors)
         // Direct mirrors (see promote_mirror): one the game rewrites whole frame after frame (MH Rise's 4 MB rings of
         // per-frame data, ~8 of them after a quest) gets three copies in memory the CPU writes and the GPU reads, used in
         // turn: each change is a memcpy into the copy no submit in flight is reading, and that one is bound. No staging,
@@ -2211,6 +2276,10 @@ private:
         VkDeviceMemory version_memory[kVersions]{};
         uint8_t* version_data[kVersions]{};
         uint64_t version_submit[kVersions]{};  // the last submit that read each copy
+#if defined(NVN_HAS_EXECUTOR_139_MIRROR_GPU_PARTS)
+        bool gpu_dirty = false;
+        std::vector<std::pair<uint64_t, uint64_t>> gpu_parts;  // GPU-written overlay revisions copied into this mirror
+#endif
     };
     static constexpr uint64_t kMirrorMin = 1ull << 20, kMirrorPage = 64ull << 10, kMirrorBudget = 384ull << 20;
     std::map<uint64_t, Mirror> mirrors_;  // por dirección de inicio
@@ -2221,6 +2290,18 @@ private:
     // el primer draw de cada cascada, píxel 08ab44f0a529a808): en la cascada 0 los árboles solo salían en rectángulos.
     // Una línea por espejo y tipo de escritura, siempre (es una búsqueda en un map de ~50); de los de menos de 16 MB, 32.
     void note_gpu_write_vs_mirrors(uint64_t address, uint64_t size, const char* what);
+#if defined(NVN_HAS_EXECUTOR_139_MIRROR_GPU_PARTS)
+    struct GatherPart;
+    static bool mirror_parts_enabled() {
+        static const bool enabled = !NVN_FLAG("no_mirror_gpu_parts");
+        return enabled;
+    }
+    void gpu_wrote_mirrors(uint64_t address, uint64_t size) {
+        if (mirror_parts_enabled())
+            executor139::visit_mirrors(mirrors_, address, size, [](Mirror& m) { m.gpu_dirty = true; });
+    }
+    void mirror_gpu_parts(Mirror& m, uint64_t base, const std::vector<GatherPart>& parts, bool cpu_copied);
+#endif
     // A GPU-only mapping keeps its latest contents in the image until another backing or a
     // CPU visibility operation needs them. gpu_dirty pins the old pages until publication.
     using DirtyLevels = std::map<std::pair<uint32_t, uint32_t>, uint64_t>; // (mip, layer) -> last write
@@ -2291,17 +2372,37 @@ private:
     uint64_t mirror_bytes_ = 0, prof_mirror_bytes_ = 0, prof_mirrors_direct_ = 0, prof_direct_bytes_ = 0;
     // may_upload = false (con el render pass ya empezado): solo uno revisado en este envío.
     const Mirror* mirror(uint64_t address, uint64_t size, VkDeviceSize* offset, bool may_upload = true);
+    Mirror* checked_mirror(uint64_t address, uint64_t size, VkDeviceSize* offset) {
+        auto it = mirrors_.upper_bound(address);
+        if (it == mirrors_.begin()) return nullptr;
+        --it;
+        const uint64_t at = address - it->first;
+        Mirror& m = it->second;
+#if defined(NVN_HAS_EXECUTOR_139_MIRROR_GPU_PARTS)
+        if (m.gpu_dirty) return nullptr;
+#endif
+        if (m.checked != submit_index_ || size > m.size || at > m.size - size ||
+            at % std::max<VkDeviceSize>(vk()->props.limits.minStorageBufferOffsetAlignment, 16)) return nullptr;
+        *offset = at;
+        return &m;
+    }
+    void touch_mirror(Mirror& m) {
+        m.used_frame = frame_;
+        m.used_submit = submitted_.load(std::memory_order_relaxed) + 1;
+        if (m.direct) m.version_submit[m.cur] = m.used_submit;
+    }
     // Los espejos del último frame, revisados al empezar cada envío (ver preload_mirrors); <datos>/no_mirrors_at_start: no.
     void preload_mirrors();
-    // La CPU escribe [address, address + size) al reproducir (ClearBuffer, UpdateBuffer, CopyBuffer): un espejo que
-    // preload_mirrors revisó y que nadie ha leído aún en este envío se vuelve a revisar al leerse, como si no se hubiera
-    // adelantado (el primer draw que lo lee ve lo que había entonces, igual que antes).
+    // An earlier draw may already have consumed the preloaded copy in this same submission.
     void cpu_wrote_mirrors(uint64_t address, uint64_t size) {
-        if (mirrors_.empty() || !size) return;
-        auto it = mirrors_.upper_bound(address);
-        if (it != mirrors_.begin()) --it;
-        for (; it != mirrors_.end() && it->first < address + size; ++it)
-            if (it->second.unread && it->first + it->second.size > address) it->second.checked = 0, it->second.unread = false;
+#if defined(NVN_HAS_EXECUTOR_139_MIRROR_GPU_PARTS)
+        executor139::visit_mirrors(mirrors_, address, size, [](Mirror& m) { m.checked = 0; });
+#else
+        for (auto& [base, m] : mirrors_) {
+            if (base >= address && base - address >= size) break;
+            if (size && (base >= address || address - base < m.size)) m.checked = 0;
+        }
+#endif
     }
     bool mirror_batch_ = false, mirror_batch_barrier_ = false;  // dentro de preload_mirrors: una barrera para todos
     uint64_t prof_mirror_preloads_ = 0;  // perfil: espejos con páginas subidas al empezar el envío
@@ -2329,6 +2430,9 @@ private:
     uint32_t overlay_filter_[1 << 16] = {};
     static size_t overlay_slot(uint64_t granule) { return static_cast<size_t>((granule * 0x9E3779B97F4A7C15ULL) >> 48); }
     void filter_overlay(uint64_t address, uint64_t size, int delta) {
+#if defined(NVN_HAS_CPU_WORK)
+        ++cpu_.overlay_epoch;
+#endif
         for (uint64_t g = address >> 16, end = (address + std::max<uint64_t>(size, 1) - 1) >> 16; g <= end; g++)
             overlay_filter_[overlay_slot(g)] += delta;
     }
@@ -2352,6 +2456,11 @@ private:
             delivered_hash_.erase(it->first);
         }
         filter_overlay(it->first, it->second.size, -1);
+#if defined(NVN_HAS_EXECUTOR_139_MIRROR_GPU_PARTS)
+        if (it->second.writers)
+            executor139::visit_mirrors(mirrors_, it->first, it->second.size,
+                [&](Mirror& m) { executor139::forget_overlay(m, it->first); });
+#endif
         if (lost) note_lost(it->second);
         if (vigilar_nan_ && lost) note_erase(it->first, it->second);  // DEPURACIÓN
         if (!provenance_.empty()) provenance_.erase(it->first);  // DEPURACIÓN (watch_nan)
@@ -2386,6 +2495,16 @@ private:
     // Hueco para un overlay de need bytes (ver make_overlay); false sin sitio. size: para el perfil.
     bool alloc_overlay_slot(VkDeviceSize need, Staging::Alloc* a, VkDeviceSize* slot_size, uint64_t size);
     void clear_overlays() {
+#if defined(NVN_HAS_CPU_WORK)
+        ++cpu_.overlay_epoch;
+#endif
+#if defined(NVN_HAS_EXECUTOR_139_MIRROR_GPU_PARTS)
+        for (auto& [base, m] : mirrors_) {
+            if (m.gpu_parts.empty()) continue;
+            m.pages.clear();
+            m.checked = 0;
+        }
+#endif
         overlays_.clear();
         overlay_free_.clear();  // sus huecos son de la arena que se vacía
         memset(overlay_filter_, 0, sizeof overlay_filter_);
@@ -2462,6 +2581,9 @@ private:
         VkBuffer buffer;
         VkDeviceSize offset;
         uint64_t address, size, revision;
+#if defined(NVN_HAS_EXECUTOR_139_MIRROR_GPU_PARTS)
+        uint8_t writers;
+#endif
     };
     struct GatherJob {
         uint64_t address = 0, size = 0;
@@ -2512,7 +2634,7 @@ private:
     std::unordered_set<uint64_t> warm_done_;
     bool warm_started_ = false;             // solo el hilo del ejecutor
     uint64_t prof_warm_taken_ = 0, prof_warm_waits_ = 0;
-    std::optional<PipelineBuild> warm_take(uint64_t h, bool* building = nullptr);
+    std::optional<PipelineBuild> warm_take(uint64_t h, PipelineFuture* building = nullptr);
     PipelineBuild await_pipeline(const PipelineFuture& build);
     void warm_up();
 
@@ -2524,12 +2646,18 @@ private:
     // The submitter keeps the modules, layout and pass alive until the worker publishes its VkResult.
     using PipelineTask = std::packaged_task<PipelineBuild()>;
     std::unordered_map<uint64_t, PipelineFuture> async_builds_;  // graphics pipelines the workers are building (NvnSubmit)
+#if defined(NVN_HAS_EXECUTOR_139_COMPUTE)
+    using ComputeJobs = executor139::ComputeJobs<PipelineBuild>;
+    ComputeJobs compute_jobs_;
+    VkPipeline publish_compute(uint64_t h, const ComputeJobs::Job& job);
+#endif
     std::mutex async_mutex_;
     std::condition_variable async_cv_;
-    std::deque<PipelineTask> async_queue_;
+    enum PipelineQueue { kComputeJob, kGraphicsJob, kWarmJob };
+    std::deque<PipelineTask> async_queue_[3];
     std::once_flag pipeline_workers_once_;
     std::atomic<int> pipeline_jobs_live_{0};  // queued or running on a worker (see destroy_retired_modules)
-    PipelineFuture enqueue_pipeline(PipelineTask task, bool first_use);
+    PipelineFuture enqueue_pipeline(PipelineTask task, PipelineQueue queue);
     bool async_pipelines_ = true;                           // read_flags
     bool serial_pipelines_ = false;                         // init: PowerVR (o single_thread_pipelines), todo en este hilo
     bool low_table_ = true;                                 // read_flags: la tabla baja de c2 (resolve_texture)
@@ -2553,9 +2681,25 @@ private:
     uint64_t known_frame_ = UINT64_MAX, known_us_ = 0;  // (executor thread only)
     int known_slow_ = 0;
     bool known_off_ = false;
-    bool pipeline_known(uint64_t h) {
+    bool within_known_budget(uint64_t h) {
+        if (known_off_) return false;
+        if (known_frame_ != frame_) {
+            known_frame_ = frame_;
+            known_us_ = 0;
+        }
+        if (known_us_ >= kKnownBudgetUs) return false;
         std::lock_guard lock(records_mutex_);
         return records_loaded_ && records_known_.count(h) != 0;
+    }
+    void note_known_pipeline(uint64_t created_us) {
+        known_us_ += created_us;
+        g_drop_stats.pipelines_known.fetch_add(1, std::memory_order_relaxed);
+        g_drop_stats.pipelines_known_ns.fetch_add(created_us * 1000, std::memory_order_relaxed);
+        if (created_us > kKnownSlowUs && ++known_slow_ >= 3) {
+            known_off_ = true;
+            NVN_LOG("recorded pipelines: 3 took as long as a compile (the last %llu ms; pipelines.bin without them?), "
+                    "back to the background threads for this session\n", static_cast<unsigned long long>(created_us / 1000));
+        }
     }
     // The keys of the pipelines the last session used (<data>/pipelines_recent.bin), so the warm-up starts with what
     // the player will see first instead of the title screen and the first areas. Rewritten when there are new ones.
@@ -2932,12 +3076,19 @@ void Executor::begin() {
     bound_graphics_ = VK_NULL_HANDLE;  // un command buffer nuevo no tiene nada enlazado
     bound_compute_ = VK_NULL_HANDLE;
     bound_set0_ = bound_set1_ = VK_NULL_HANDLE;
+#if defined(NVN_HAS_CPU_WORK)
+    cpu_.compute = {};
+    cpu_.memo.valid = false;
+#endif
     bound_set1_layout_ = bound_set0_layout_ = VK_NULL_HANDLE;
     bound_set0_offsets_.clear();
     dynamic_valid_ = false;
     memset(bound_vb_buf_, 0, sizeof bound_vb_buf_);
     bound_index_ = VK_NULL_HANDLE;
     descriptor_epoch_++;
+#if defined(NVN_HAS_EXECUTOR_139_COMPUTE)
+    compute_jobs_.collect(frame_, [this](uint64_t h, const ComputeJobs::Job& job) { return publish_compute(h, job); });
+#endif
     // Shader modules of finalized programs, once no pipeline job can be using them (jobs are queued from this thread,
     // under the executor lock, so none starts with one of them after this)
     if (pipeline_jobs_live_.load(std::memory_order_acquire) == 0) destroy_retired_modules();
@@ -2948,6 +3099,9 @@ void Executor::begin() {
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkResetCommandBuffer(cmd_, 0);
     vkBeginCommandBuffer(cmd_, &bi);
+#ifdef NVN_HAS_CMD_THREAD
+    cmd_thread_start(cmd_);
+#endif
     recording_ = true;
     // Copias de lectura de lo que escribió el envío anterior, al empezar este (al final de cada command buffer
     // coincidían con pérdidas de la GPU). Se entregan cuando termine este envío.
@@ -3926,7 +4080,19 @@ void Executor::read_flags() {
     fixed_samplers_ = !NVN_FLAG("no_fixed_sampler");
     image_base_120_ = !NVN_FLAG("image_base_128");
     cache_sets_ = !NVN_FLAG("no_set_cache");
+#if defined(NVN_HAS_CPU_WORK)
+    templates_ = !NVN_FLAG("no_templates");
+    cpu_.pso = !NVN_FLAG("no_pso_stamp");
+    cpu_.compute_skip = !NVN_FLAG("no_compute_skip");
+    cpu_.buffer_memo = !NVN_FLAG("no_buffer_memo");
+    cpu_.mirror_memo = !NVN_FLAG("no_mirror_memo");
+    cpu_.no_budget = NVN_FLAG("no_pipeline_budget");
+    buffer_cache_.spread = NVN_FLAG("spread_checks");
+    ++cpu_.stamp;  // Live settings can change pipeline-key normalization between submissions.
+    cpu_.memo.valid = false;
+#else
     templates_ = NVN_FLAG("templates");
+#endif
     skip_set1_ = !NVN_FLAG("no_skip_set1");
     memo_layout_ = !NVN_FLAG("no_layout_memo");
     buffer_cache_.watch = NVN_FLAG("watch_vertices");
@@ -3958,6 +4124,9 @@ void Executor::apply(const Command& c) {
     std::visit(
         [&](const auto& v) {
             using T = std::decay_t<decltype(v)>;
+#if defined(NVN_HAS_CPU_WORK)
+            cpu_.command<T>();
+#endif
             if constexpr (std::is_same_v<T, cmd::SetRenderTargets>) {
                 // Los mismos targets con las mismas vistas: el pase abierto sigue (NieR vuelve a enlazar los suyos).
                 const bool same = opt_.rt_igual && same_targets(v, st_.rt);
@@ -4165,7 +4334,11 @@ void Executor::apply(const Command& c) {
                 if (frame_ == trace_frame_ && v.address)
                     NVN_LOG("F ReportValue %u -> %#llx (había %08x)\n", v.value, static_cast<unsigned long long>(v.address),
                             *reinterpret_cast<const uint32_t*>(v.address));
-                if (v.address) *reinterpret_cast<volatile uint32_t*>(v.address) = v.value;
+                if (v.address) {
+                    *reinterpret_cast<volatile uint32_t*>(v.address) = v.value;
+                    copied_.invalidate(v.address, sizeof(uint32_t));
+                    cpu_wrote_mirrors(v.address, sizeof(uint32_t));
+                }
             } else if constexpr (std::is_same_v<T, cmd::CopyBuffer>) {
                 if (frame_ == trace_frame_)
                     NVN_LOG("F CopyBuffer %#llx -> %#llx (%llu bytes)\n", (unsigned long long)v.src, (unsigned long long)v.dst,
@@ -4270,8 +4443,10 @@ void Executor::apply(const Command& c) {
                     run_stamps_++;
                     slot.stamps.push_back({q, v.address, end ? stamp_extra_ : 0, end});
                 } else {
-                    asm volatile("mrs %0, cntvct_el0" : "=r"(report[1]));
+                    report[1] = static_cast<uint64_t>(nnosGetSystemTick());
                     memcpy(reinterpret_cast<void*>(v.address), report, sizeof report);
+                    copied_.invalidate(v.address, sizeof report);
+                    cpu_wrote_mirrors(v.address, sizeof report);
                 }
                 if (frame_ == trace_frame_)
                     NVN_LOG("F ReportCounter tipo %d -> %#llx\n", v.type, static_cast<unsigned long long>(v.address));
@@ -4682,6 +4857,9 @@ bool Executor::astc_on_gpu() {
 #if defined(NVN_HAS_ASTC_GPU_SELF_TEST)
         if (astc_pipeline_ && !astc_self_test_done_) {
             astc_self_test_done_ = true;
+#ifdef NVN_HAS_CMD_THREAD
+            cmd_thread_stop();  // The test allocates from the same command pool.
+#endif
             const auto result = astc_gpu_self_test::run(c, astc_set_layout_, astc_layout_, astc_pipeline_);
             if (result != astc_gpu_self_test::Result::Pass) {
                 if (result == astc_gpu_self_test::Result::Fail)
@@ -4984,6 +5162,9 @@ void Executor::upload(Texture& t) {
     }
     t.uploaded = false;  // a failed staging allocation must retry all unrecorded copies
     t.content_hash = content_hash(t);
+#if defined(NVN_HAS_CPU_WORK)
+    t.unchanged_checks = 0;
+#endif
     t.checked_frame = frame_;
     const TextureLayout& L = t.layout;
     const MemoryPool* pool = g_memory_pools.get(t.desc.pool);
@@ -5233,11 +5414,13 @@ bool Executor::cpu_texture_changed(Texture& t) {
     if (watched && t.watch_submit != submit_index_ && collect_texture_writes(t)) return true;
     if (watched && frame_ < t.next_full_check) return false;
     if (t.checked_frame == frame_) return false;
+#if !defined(NVN_HAS_CPU_WORK)
     // <datos>/print_every_2 (en vivo, apagado por defecto): una textura revisada en el frame anterior no se vuelve a mirar en
     // este (la huella de las ~600 que sube la CPU, cada frame, es casi todo el tramo "texturas"). Lo que la CPU reescriba
     // se ve como mucho un frame más tarde; WriteTexels y CopyBufferToTexture no pasan por aquí (apply_texel_writes) y las
     // vigiladas tampoco.
     if (t.checked_frame + 1 == frame_ && t.content_hash && (NVN_FLAG("print_every_2") || NVN_FLAG("fast_textures"))) return false;
+#endif
     t.checked_frame = frame_;
     if (frame_ <= t.full_check_until || frame_ >= t.next_full_check) {
         t.next_full_check = frame_ + 120;
@@ -5256,12 +5439,22 @@ bool Executor::cpu_texture_changed(Texture& t) {
         }
         return false;
     }
+#if defined(NVN_HAS_CPU_WORK)
+    if (!watched && cpu_work::spread_check(buffer_cache_.spread, t.unchanged_checks, frame_, t.serial)) return false;
+#endif
+#if defined(NVN_HAS_CPU_WORK)
+    if (!prof_timing_) return cpu_work::note_check(t.unchanged_checks, content_hash(t) != t.content_hash);
+#else
     if (!prof_timing_) return content_hash(t) != t.content_hash;
+#endif
     const auto t0 = std::chrono::steady_clock::now();
     const bool changed = content_hash(t) != t.content_hash;
     fine_.tex_hashes++;
     fine_.tex_hash_bytes += t.layout.total_size();
     fine_.tex_hash_ns += ns_since(t0);
+#if defined(NVN_HAS_CPU_WORK)
+    cpu_work::note_check(t.unchanged_checks, changed);
+#endif
     return changed;
 }
 
@@ -7503,6 +7696,22 @@ static void apply_fragment_exports(PipelineKey& key, const nvnshader::Translated
 VkPipeline Executor::pipeline(const cmd::Draw& d, VkRenderPass rp, Layout& l, uint32_t color_count,
                               VkSampleCountFlagBits samples) {
     if (prof_timing_) fine_.pipe_lookups++;
+#if defined(NVN_HAS_CPU_WORK)
+    // The loading report needs the full key and blend mask even on a hit.
+    const bool quick = cpu_.pso && memo_pipeline_ && !loading_armed_ && !per_stage_keys_ && !prof_count_stage_keys_;
+    cpu_work::PsoKey fast;
+    if (quick) {
+        fast = {cpu_.stamp, cpu_work::stage_key(st_), rp, l.pipeline, std::to_array(rp_formats_), rp_depth_,
+                rp_keep_masks_, color_count, samples, d.primitive, d.index_type, st_.color.blend_enable, st_.depth_stencil};
+        if (cpu_.pipeline && cpu_.key.matches(fast)) {
+            if (prof_timing_) fine_.pipe_memo++;
+            return cpu_.pipeline;
+        }
+    }
+    auto remember = [&](VkPipeline p) {
+        if (quick && p) cpu_.key = fast, cpu_.pipeline = p;
+    };
+#endif
     const VkContext& context = *vk();
     PipelineKey key;
     memset(&key, 0, sizeof key);
@@ -7589,6 +7798,9 @@ VkPipeline Executor::pipeline(const cmd::Draw& d, VkRenderPass rp, Layout& l, ui
     }
     if (memo) {
         if (prof_timing_) fine_.pipe_memo++;
+#if defined(NVN_HAS_CPU_WORK)
+        remember(last_pipeline_);
+#endif
         return last_pipeline_;
     }
     if (auto it = pipelines_.find(h); it != pipelines_.end()) {
@@ -7599,6 +7811,9 @@ VkPipeline Executor::pipeline(const cmd::Draw& d, VkRenderPass rp, Layout& l, ui
             last_pipeline_ = it->second;
             last_pipeline_hash_ = h;
             memcpy(&last_pipeline_key_, &key, sizeof key);
+#if defined(NVN_HAS_CPU_WORK)
+            remember(it->second);
+#endif
         }
         return it->second;
     }
@@ -7614,32 +7829,38 @@ VkPipeline Executor::pipeline(const cmd::Draw& d, VkRenderPass rp, Layout& l, ui
         finished = it->second.get();
         async_builds_.erase(it);
     }
+#if defined(NVN_HAS_CPU_WORK)
+    const bool first_pass = async_pipelines_ && !rp_recurring_ && !per_stage_keys_ && !key.skip_gs;
+    const bool defer = first_pass && cpu_.budget.exhausted(frame_, nnsdk::ldn_net::active(), cpu_.no_budget);
+#endif
     std::optional<PipelineBuild> warm;
     if (!per_stage_keys_ && !finished) {
         LoadTimer timer(*this, kLdWarm);
-        bool building = false;
+        PipelineFuture building;
+#if defined(NVN_HAS_CPU_WORK)
+        warm = warm_take(h, rp_recurring_ || defer ? &building : nullptr);
+#else
         warm = warm_take(h, rp_recurring_ ? &building : nullptr);  // (a pass of one frame waits: skipped, it'd stay missing)
-        if (building) {
+#endif
+        if (building.valid()) {
+            async_builds_.emplace(h, std::move(building));
             g_drop_stats.draws_skipped.fetch_add(1, std::memory_order_relaxed);
             return VK_NULL_HANDLE;
         }
         if (warm && warm->pipeline) {
             ++prof_warm_taken_;
+#if defined(NVN_HAS_CPU_WORK)
+            remember(warm->pipeline);
+#endif
             return pipelines_[h] = warm->pipeline;
         }
     }
     bool async = async_pipelines_ && rp_recurring_ && !per_stage_keys_ && !key.skip_gs;
-    bool known = false;
-    if (async && !known_off_) {
-        if (known_frame_ != frame_) {
-            known_frame_ = frame_;
-            known_us_ = 0;
-        }
-        if (known_us_ < kKnownBudgetUs && pipeline_known(h)) {
-            known = true;
-            async = false;
-        }
-    }
+#if defined(NVN_HAS_CPU_WORK)
+    async |= defer;
+#endif
+    const bool known = async && !finished && within_known_budget(h);
+    if (known) async = false;
     // Un atributo que no cabe en la zancada de su stream (offset + tamaño > stride) lee parte del vértice siguiente. En
     // t6 (05:46, antes de 3d8197d) las cabezas con skinning en compute (la del cazador) se dibujaban en el pase de
     // color con las zancadas 12/8/4 del cuerpo anterior en vez de 12/12/8: nvnVertexStreamStateGetStride/GetDivisor
@@ -7743,14 +7964,8 @@ VkPipeline Executor::pipeline(const cmd::Draw& d, VkRenderPass rp, Layout& l, ui
             p = finished->pipeline;
             created = finished->status;
         } else if (worker) {
-            hud::shader_queued();
-            g_drop_stats.pipelines_async.fetch_add(1, std::memory_order_relaxed);
+            async_builds_[h] = enqueue_pipeline(PipelineTask(build), kGraphicsJob);
             g_drop_stats.draws_skipped.fetch_add(1, std::memory_order_relaxed);
-            async_builds_[h] = enqueue_pipeline(PipelineTask([build] {
-                PipelineBuild result = build();
-                hud::shader_done();
-                return result;
-            }), true);
             return VK_NULL_HANDLE;
         } else {
             const auto result = build();
@@ -7761,15 +7976,11 @@ VkPipeline Executor::pipeline(const cmd::Draw& d, VkRenderPass rp, Layout& l, ui
     const uint64_t created_us =
         std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - created_at).count();
     prof_pipeline_us_ += created_us;
+#if defined(NVN_HAS_CPU_WORK)
+    if (first_pass && !finished && !rejected_at_warmup) cpu_.budget.used_us += created_us;
+#endif
     if (known) {
-        known_us_ += created_us;
-        g_drop_stats.pipelines_known.fetch_add(1, std::memory_order_relaxed);
-        g_drop_stats.pipelines_known_ns.fetch_add(created_us * 1000, std::memory_order_relaxed);
-        if (created_us > kKnownSlowUs && ++known_slow_ >= 3) {
-            known_off_ = true;
-            NVN_LOG("recorded pipelines: 3 took as long as a compile (the last %llu ms; pipelines.bin without them?), "
-                    "back to the background threads for this session\n", static_cast<unsigned long long>(created_us / 1000));
-        }
+        note_known_pipeline(created_us);
     } else if (!worker) {
         g_drop_stats.pipelines_live.fetch_add(1, std::memory_order_relaxed);
         g_drop_stats.pipelines_live_ns.fetch_add(created_us * 1000, std::memory_order_relaxed);
@@ -7887,6 +8098,9 @@ VkPipeline Executor::pipeline(const cmd::Draw& d, VkRenderPass rp, Layout& l, ui
     }
     if (pipelines_.size() % 100 == 99) NVN_LOG("%zu pipelines\n", pipelines_.size() + 1);
     if (p) driver_cache_.note_created(frame_);
+#if defined(NVN_HAS_CPU_WORK)
+    remember(p);
+#endif
     return pipelines_[h] = p;
 }
 
@@ -8897,14 +9111,73 @@ void Executor::draw(const cmd::Draw& in) {
     images.reserve(std::max<size_t>(textures.size(), kStages * (kMaxTextures + kMaxImages)) + kStages * 8);
     const VkDeviceSize ubo_align = std::max<VkDeviceSize>(context.props.limits.minUniformBufferOffsetAlignment, 16);
     const VkDeviceSize ssbo_align = std::max<VkDeviceSize>(context.props.limits.minStorageBufferOffsetAlignment, 16);
+    DynamicState ds{};
+    ds.scissor = st_.scissor_set ? st_.scissor : VkRect2D{{0, 0}, rp_extent_};
+#ifdef NVN_HAS_WIDESCREEN_FOV_HUD
+    const bool ui_draw = vs->print == widescreen_fov::kUiVertex && known_vertices && !gpu_vertices;
+    const float hud_scale = ui_draw ? widescreen_fov::hud_scale(st_.rt, nnsdk::host().main_build_id, nnsdk_stretch_hud()) : 1.0f;
+#endif
+    auto bound_range = [&](uint32_t stage, const Resource& r) -> BufferRange {
+        const auto& b = st_.bindings[stage];
+        if (r.kind == Resource::StorageBuffer) {
+            const uint32_t base = kGraphicsStorageBase + kGraphicsStorageStride * stage;
+            if (r.cbuf_index == 0 && r.cbuf_offset >= base && r.cbuf_offset < base + 16 * kMaxStorage)
+                return b.storage[(r.cbuf_offset - base) / 16];
+        } else {
+            if (r.cbuf_index == 0) return {0, kGraphicsDriverSize};
+            if (r.cbuf_index == kTextureHandleBank) return {0, 0x700};
+            if (r.cbuf_index == kShaderConstantsBank)
+                return {st_.stages[stage]->constants, st_.stages[stage]->constants_size};
+            if (r.cbuf_index >= kUniformBankBase && r.cbuf_index - kUniformBankBase < kMaxUniforms)
+                return b.uniforms[r.cbuf_index - kUniformBankBase];
+        }
+        return {};
+    };
+#if defined(NVN_HAS_CPU_WORK)
+    using Read = cpu_work::BufferMemo::Read;
+    auto& memo = cpu_.memo;
+    const cpu_work::BufferMemo::Epoch epoch{descriptor_epoch_, copied_.epoch(), cpu_.overlay_epoch};
+    bool capture = cpu_.buffer_memo && !l.graphics_buffers.empty() && frame_ != trace_frame_ && !vigilar_nan_ && !loading_armed_;
+#ifdef NVN_HAS_WIDESCREEN_FOV_HUD
+    if (hud_scale != 1) capture = false;
+#endif
+    auto same_binding = [&](size_t i, const Read& read) {
+        const auto [s, index] = l.graphics_buffers[i];
+        const Resource& r = st_.stages[s]->shader.resources[index];
+        if (r.is_written) return false;
+        if (read.kind == Read::Driver) {
+            // The driver's immutable staging prefix survives redundant binds and unrelated slot changes.
+            const bool c0 = r.cbuf_index == 0;
+            const auto& alloc = c0 ? graphics_c0_ : graphics_c2_[s];
+            return read.matches_driver(alloc.buffer, alloc.offset, c0 ? graphics_c0_valid_ : graphics_c2_valid_[s]);
+        }
+        return read.matches_range(bound_range(s, r));
+    };
+    const bool reuse = capture && memo.reads.size() == l.graphics_buffers.size() &&
+        memo.matches(epoch, l.pipeline, st_, same_binding,
+            [this](uint64_t a, uint64_t n, VkDeviceSize* off) { return checked_mirror(a, n, off); }, copied_);
+    if (reuse) {
+        buffers = memo.buffers;
+        dynamic_offsets = memo.offsets;
+        contents = memo.contents;
+        for (const auto& read : memo.reads) {
+            if (read.address) note_read(read.profile_kind, read.address, read.size);
+            if (read.kind == Read::Mirror) {
+                VkDeviceSize at;
+                touch_mirror(*checked_mirror(read.address, read.size, &at));
+            }
+        }
+    } else {
+        memo.valid = false;
+        memo.reads.clear();
+    }
+    if (!reuse)
+#endif
     for (const auto& [s, index] : l.graphics_buffers) {
         const Resource& r = st_.stages[s]->shader.resources[index];
-        BufferRange range{};
-        const void* src = nullptr;
+        const BufferRange range = bound_range(s, r);
+        const void* src = reinterpret_cast<const void*>(range.address);
         if (r.kind == Resource::StorageBuffer) {
-            const uint32_t base = kGraphicsStorageBase + kGraphicsStorageStride * s;
-            if (r.cbuf_index == 0 && r.cbuf_offset >= base && r.cbuf_offset < base + 16 * kMaxStorage)
-                range = st_.bindings[s].storage[(r.cbuf_offset - base) / 16];
             if (r.is_written && range.address) {
                 static int logged = 0;
                 if (frame_ == trace_frame_ && range.size == 20 && d.index_type >= 0)  // DEPURACIÓN: args de la compactación
@@ -8922,20 +9195,6 @@ void Executor::draw(const cmd::Draw& in) {
                             static_cast<unsigned long long>(range.size));
             }
         }
-        if (r.kind == Resource::UniformBuffer) {
-            int index = static_cast<int>(r.cbuf_index) - static_cast<int>(kUniformBankBase);
-            if (index >= 0 && index < kMaxUniforms) range = st_.bindings[s].uniforms[index];
-            if (r.cbuf_index == kShaderConstantsBank)
-                range = {st_.stages[s]->constants, st_.stages[s]->constants_size};
-            if (r.cbuf_index == kTextureHandleBank) {
-                // c2 leído como datos: algunos shaders comprueban o combinan los handles (textura en
-                // 0x168 + 8·i, sampler separado en 0x568 + 8·i, y los combinan con OR). Con ceros
-                // tomaban el camino "sin textura" y el material salía negro.
-                range.size = 0x700;
-            }
-            if (r.cbuf_index == 0) range.size = kGraphicsDriverSize;
-        }
-        if (!src && range.address) src = reinterpret_cast<const void*>(range.address);
         if (range.address) note_read(r.kind == Resource::UniformBuffer ? 2 : 3, range.address, range.size);
         VkDeviceSize size = std::min<VkDeviceSize>(range.size ? range.size : 256,
                                                    r.kind == Resource::UniformBuffer ? 65536 : kStagingChunk);
@@ -8946,7 +9205,7 @@ void Executor::draw(const cmd::Draw& in) {
         VkDeviceSize ov_offset = 0;
         const bool driver_c0 = r.kind == Resource::UniformBuffer && r.cbuf_index == 0;
         const bool driver_c2 = r.kind == Resource::UniformBuffer && r.cbuf_index == kTextureHandleBank;
-        const bool from_game = !driver_c0 && !driver_c2 && src == reinterpret_cast<const void*>(range.address) && range.size;
+        const bool from_game = range.address && range.size;
         if (vigilar_nan_ && from_game && r.kind == Resource::StorageBuffer && r.is_written) {  // DEPURACIÓN
             const ProgramStage* vsp = st_.stages[static_cast<int>(Stage::Vertex)];
             const ProgramStage* fsp = st_.stages[static_cast<int>(Stage::Fragment)];
@@ -8976,6 +9235,11 @@ void Executor::draw(const cmd::Draw& in) {
         const Mirror* mir = !ov && from_game && r.kind == Resource::StorageBuffer && !r.is_written
                                 ? mirror(range.address, range.size, &mirror_offset, false)
                                 : nullptr;
+#if defined(NVN_HAS_CPU_WORK)
+        // A completely unbound slot gets immutable zeros. A partial range has no reliable identity.
+        if (r.is_written || (mir && !cpu_.mirror_memo) || (!driver_c0 && !driver_c2 && !from_game && (range.address || range.size)) ||
+            (r.kind == Resource::StorageBuffer && range.size >= kMirrorMin && !ov && !mir)) capture = false;
+#endif
         if (driver_c0) {
             auto a = graphics_c0(size, ubo_align);
             if (!a.data) return;
@@ -8988,6 +9252,18 @@ void Executor::draw(const cmd::Draw& in) {
             push_buffer(ov->buffer, ov_offset, size);
         } else if (mir) {
             push_buffer(mir->buffer, mirror_offset, range.size);
+#ifdef NVN_HAS_WIDESCREEN_FOV_HUD
+        } else if (hud_scale != 1 && from_game && src && s == static_cast<int>(Stage::Vertex) &&
+                   r.kind == Resource::UniformBuffer && r.cbuf_index == kUniformBankBase) {
+            // Do not reuse or publish the unmodified guest range in copied_ for this draw.
+            auto a = staging_->alloc(size, ubo_align);
+            if (!a.data) return;
+            memcpy(a.data, src, size);
+            widescreen_fov::adjust_hud(a.data, size, st_, first_vertex, vertex_count, frame_, hud_scale);
+            prof_copied_bytes_ += size;
+            note_copy(range.address, size, false, s);
+            push_buffer(a.buffer, a.offset, size);
+#endif
         } else if (const auto* hit = from_game ? copied_.find(range.address, size) : nullptr) {
             push_buffer(hit->first, hit->second, size);  // ya copiado en este envío
         } else {
@@ -9003,7 +9279,28 @@ void Executor::draw(const cmd::Draw& in) {
             if (from_game) copied_.insert(range.address, size, a.buffer, a.offset);
             push_buffer(a.buffer, a.offset, size);
         }
+#if defined(NVN_HAS_CPU_WORK)
+        if (capture) {
+            const auto buffer = dynamic ? reinterpret_cast<VkBuffer>(contents[contents.size() - 2]) : buffers.back().buffer;
+            const auto offset = dynamic ? dynamic_offsets.back() : buffers.back().offset;
+            const auto kind = mir ? Read::Mirror : ov ? Read::Overlay : from_game ? Read::Staging :
+                              driver_c0 || driver_c2 ? Read::Driver : Read::Zero;
+            memo.reads.push_back({kind,
+                                  range.address, range.size, size, buffer, offset, r.kind == Resource::UniformBuffer ? 2 : 3});
+        }
+#endif
     }
+#if defined(NVN_HAS_CPU_WORK)
+    if (!reuse && capture && epoch.overlays == cpu_.overlay_epoch) {
+        memo.layout = l.pipeline;
+        memo.epoch = epoch;
+        memo.stages = cpu_work::stage_key(st_);
+        memo.buffers = buffers;
+        memo.offsets = dynamic_offsets;
+        memo.contents = contents;
+        memo.valid = true;
+    }
+#endif
     prof_mark_sub(0, prof_sub);
     for (BoundImage& b : textures) {
         if (b.r->kind == Resource::Image) {  // storage image: sin sampler
@@ -9155,11 +9452,9 @@ void Executor::draw(const cmd::Draw& in) {
     // izquierda (viewport, scissor y gl_FragCoord desde arriba); Vulkan pone -1 arriba. Viewport con
     // altura negativa (Vulkan 1.1): misma caja, Y invertida.
     // Persiste en el command buffer (todos los pipelines declaran los mismos estados dinámicos): solo lo que cambia.
-    DynamicState ds{};
     ds.viewport = st_.viewport;
     ds.viewport.y += ds.viewport.height;
     ds.viewport.height = -ds.viewport.height;
-    ds.scissor = st_.scissor_set ? st_.scissor : VkRect2D{{0, 0}, rp_extent_};
     if (!rp_area_full_) ds.scissor = intersect(ds.scissor, rp_area_);  // nada fuera del renderArea, pase lo que pase
     if (mhgu_display_) {
         ds.viewport = mhgu_display::viewport(st_.viewport);
@@ -9178,8 +9473,12 @@ void Executor::draw(const cmd::Draw& in) {
     if (all || memcmp(&ds.viewport, &bound_dynamic_.viewport, sizeof ds.viewport)) vkCmdSetViewport(cmd_, 0, 1, &ds.viewport);
     if (all || memcmp(&ds.scissor, &bound_dynamic_.scissor, sizeof ds.scissor)) vkCmdSetScissor(cmd_, 0, 1, &ds.scissor);
     if (all || memcmp(ds.blend, bound_dynamic_.blend, sizeof ds.blend)) vkCmdSetBlendConstants(cmd_, ds.blend);
-    if (all || memcmp(ds.bias, bound_dynamic_.bias, sizeof ds.bias) || ds.bias_unorm != bound_dynamic_.bias_unorm)
+    if (all || memcmp(ds.bias, bound_dynamic_.bias, sizeof ds.bias) || ds.bias_unorm != bound_dynamic_.bias_unorm) {
+#ifdef NVN_HAS_CMD_THREAD
+        if (context.set_depth_bias2) cmd_thread_order(cmd_);
+#endif
         depth_bias_compat::set(cmd_, ds.bias, ds.bias_unorm, vkCmdSetDepthBias, context.set_depth_bias2);
+    }
     constexpr VkStencilFaceFlags kFace[2] = {VK_STENCIL_FACE_FRONT_BIT, VK_STENCIL_FACE_BACK_BIT};
     for (int f = 0; f < 2; f++) {
         if (all || ds.ref[f] != bound_dynamic_.ref[f]) vkCmdSetStencilReference(cmd_, kFace[f], ds.ref[f]);
@@ -9354,6 +9653,16 @@ void Executor::draw(const cmd::Draw& in) {
     if (writes_storage) storage_since_barrier_ = true;
     note_pass_writes();
     publish_storage_writes(textures, "imagen de un draw");
+#if defined(NVN_HAS_EXECUTOR_139_MIRROR_GPU_PARTS)
+    if (!mirrors_.empty()) {
+        for (const auto& [s, index] : l.graphics_storage) {
+            const Resource& r = st_.stages[s]->shader.resources[index];
+            if (!r.is_written) continue;
+            const auto range = bound_range(s, r);
+            if (range.address) gpu_wrote_mirrors(range.address, std::min<uint64_t>(range.size, kStagingChunk));
+        }
+    }
+#endif
     if (loading_armed_ && (loading_log_ || !loading_matches_.empty())) {
         record_loading_draw(d, p, attachments);
         if (loading_log_)
@@ -9411,6 +9720,26 @@ void Executor::draw(const cmd::Draw& in) {
     }
 }
 
+#if defined(NVN_HAS_EXECUTOR_139_COMPUTE)
+VkPipeline Executor::publish_compute(uint64_t h, const ComputeJobs::Job& job) {
+    PipelineBuild result;
+    try {
+        result = job.ready() ? job.future.get() : await_pipeline(job.future);
+    } catch (const std::exception& e) {
+        NVN_LOG("compute worker: %s; retrying on submit\n", e.what());
+        return VK_NULL_HANDLE;
+    }
+    if (result.status != VK_SUCCESS || !result.pipeline) {
+        if (result.pipeline) vkDestroyPipeline(vk()->device, result.pipeline, nullptr);
+        NVN_LOG("compute worker: %s; retrying on submit\n", vk_result_name(result.status));
+        return VK_NULL_HANDLE;
+    }
+    if (job.warm) ++prof_warm_taken_;
+    else driver_cache_.note_created(frame_);
+    return compute_pipelines_[h] = result.pipeline;
+}
+#endif
+
 VkPipeline Executor::compute_pipeline(const ProgramStage& cs, Layout& l) {
     constexpr int S = static_cast<int>(Stage::Compute);
     // Los compute a los que se les dejaron las barreras de sus bucles uniformes (la exposición automática) vuelven en vivo
@@ -9431,43 +9760,109 @@ VkPipeline Executor::compute_pipeline(const ProgramStage& cs, Layout& l) {
         h = hash_bytes(mine, sizeof mine);
     }
     if (auto it = compute_pipelines_.find(h); it != compute_pipelines_.end()) return it->second;
+    const bool shared = !per_stage_keys_ && !stripped;
+    const bool recordable = shared && cs.spirv_id && (cs.cache_key.a | cs.cache_key.b);
+    bool known = false;
+#if defined(NVN_HAS_EXECUTOR_139_COMPUTE)
+    const bool async = recordable && async_pipelines_ && !NVN_FLAG("no_cs_async");
+    auto skip = []() -> VkPipeline {
+        g_drop_stats.draws_skipped.fetch_add(1, std::memory_order_relaxed);
+        return VK_NULL_HANDLE;
+    };
+    ComputeJobs::Job job;
+    const auto action = compute_jobs_.take(h, frame_, async, job);
+    if (action == ComputeJobs::Action::Skip) return skip();
+    if (action == ComputeJobs::Action::Join) {
+        if (auto p = publish_compute(h, job)) return p;
+    }
+    const bool retry = action != ComputeJobs::Action::Miss;
+#endif
     std::optional<PipelineBuild> warm;
-    if (!per_stage_keys_ && !stripped) {
+    if (shared) {
         LoadTimer timer(*this, kLdWarm);
+#if defined(NVN_HAS_EXECUTOR_139_COMPUTE)
+        PipelineFuture building;
+        warm = warm_take(h, async ? &building : nullptr);
+        if (building.valid()) {
+            compute_jobs_.track(h, {std::move(building), true});
+            return skip();
+        }
+#else
         warm = warm_take(h);
-        if (warm && warm->pipeline) {
+#endif
+        if (warm && warm->status == VK_SUCCESS && warm->pipeline) {
             ++prof_warm_taken_;
             return compute_pipelines_[h] = warm->pipeline;
         }
+        if (warm && warm->pipeline) vkDestroyPipeline(vk()->device, warm->pipeline, nullptr);
     }
-    VkPipeline p = VK_NULL_HANDLE;
-    const auto created_at = std::chrono::steady_clock::now();
-    const bool during_save = driver_cache_.reading();
-    VkResult r;
-    if (warm && warm->modules[S] == cs.cache_key) {
-        r = warm->status;
-    } else {
-        LoadTimer timer(*this, kLdPipeline);
-        r = driver_cache_.compile([&](VkPipelineCache cache) {
-            return make_compute_pipeline(stripped ? cs.stripped_module : cs.module, l.pipeline, cache, p);
-        });
-    }
-    if (r != VK_SUCCESS) NVN_LOG("vkCreateComputePipelines: %s\n", vk_result_name(r));
-    const uint64_t created_us =
-        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - created_at).count();
-    prof_pipeline_us_ += created_us;
-    g_drop_stats.pipelines_live.fetch_add(1, std::memory_order_relaxed);
-    g_drop_stats.pipelines_live_ns.fetch_add(created_us * 1000, std::memory_order_relaxed);
-    if (during_save || driver_cache_.reading()) note_pipeline_during_save(created_us);
-    if (p) driver_cache_.note_created(frame_);
-    if (p && (cs.cache_key.a | cs.cache_key.b) != 0 && !per_stage_keys_ && !stripped) {
-        PipelineRecord rec;
+    PipelineRecord rec;
+    if (recordable) {
         memset(&rec, 0, sizeof rec);
         rec.kind = 1;
         rec.key = key;
         rec.base[S] = rec.module[S] = cs.cache_key;
-        record_pipeline(rec);
     }
+    // The stage can be replaced by spirv-opt or finalized before the worker runs. Module
+    // retirement is fenced by pipeline_jobs_live_, and layouts live with the executor.
+    const auto build = [this, module = stripped ? cs.stripped_module : cs.module, layout = l.pipeline] {
+        PipelineBuild result;
+        result.status = driver_cache_.compile([&](VkPipelineCache cache) {
+            return make_compute_pipeline(module, layout, cache, result.pipeline);
+        });
+        return result;
+    };
+#if defined(NVN_HAS_EXECUTOR_139_COMPUTE)
+    if (async && !retry && !warm) {
+        known = within_known_budget(h);
+        if (!known) {
+            auto task = PipelineTask([this, build, rec] {
+                auto result = build();
+                if (result.status == VK_SUCCESS && result.pipeline) record_pipeline(rec);
+                return result;
+            });
+            compute_jobs_.track(h, {enqueue_pipeline(std::move(task), kComputeJob), false});
+            return skip();
+        }
+    }
+#endif
+    VkPipeline p = VK_NULL_HANDLE;
+    const auto created_at = std::chrono::steady_clock::now();
+    const bool during_save = driver_cache_.reading();
+    VkResult r;
+#if !defined(NVN_HAS_EXECUTOR_139_COMPUTE)
+    if (warm && warm->modules[S] == cs.cache_key) {
+        r = warm->status;
+    } else
+#endif
+    {
+        LoadTimer timer(*this, kLdPipeline);
+        const auto result = build();
+        r = result.status;
+        p = result.pipeline;
+    }
+    if (r != VK_SUCCESS) {
+        NVN_LOG("vkCreateComputePipelines: %s\n", vk_result_name(r));
+        if (p) vkDestroyPipeline(vk()->device, p, nullptr);
+        p = VK_NULL_HANDLE;
+    }
+    const uint64_t created_us =
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - created_at).count();
+    prof_pipeline_us_ += created_us;
+    if (known) note_known_pipeline(created_us);
+    else {
+        g_drop_stats.pipelines_live.fetch_add(1, std::memory_order_relaxed);
+        g_drop_stats.pipelines_live_ns.fetch_add(created_us * 1000, std::memory_order_relaxed);
+    }
+    if (during_save || driver_cache_.reading()) note_pipeline_during_save(created_us);
+#if defined(NVN_HAS_EXECUTOR_139_COMPUTE)
+    if (!p) {
+        compute_jobs_.failed_sync(h, frame_);
+        return VK_NULL_HANDLE;
+    }
+#endif
+    if (p) driver_cache_.note_created(frame_);
+    if (p && recordable) record_pipeline(rec);
     return compute_pipelines_[h] = p;
 }
 
@@ -9583,7 +9978,12 @@ Executor::BufferCopySource Executor::copy_from_overlay(uint64_t src, uint64_t ds
     // devolución sigue como antes).
     if (auto it = overlays_.upper_bound(dst); it != overlays_.begin() && dst < std::prev(it)->first + std::prev(it)->second.size) {
         std::prev(it)->second.revision = ++overlay_revision_;
+#if defined(NVN_HAS_EXECUTOR_139_MIRROR_GPU_PARTS)
+        if (keep_gpu_overlays_ || mirror_parts_enabled()) std::prev(it)->second.writers |= kWrittenByCopy;
+        gpu_wrote_mirrors(dst, size);
+#else
         if (keep_gpu_overlays_) std::prev(it)->second.writers |= kWrittenByCopy;
+#endif
     }
     // A copy for the CPU to read (readback_copies_): returned to the game's memory once this submit finishes.
     if (readback_copies_ && !write_back_on_)
@@ -9616,7 +10016,7 @@ void Executor::note_gpu_write_vs_mirrors(uint64_t address, uint64_t size, const 
         if (it->first + it->second.size <= address) continue;
         // Los grandes (la caché de sombras) siempre; los pequeños (ventanas de índices…), 32 como mucho.
         if ((it->second.size < (16ull << 20) && logged.size() >= 32) || !logged.insert({it->first, what}).second) continue;
-        NVN_LOG("espejo %#llx+%llu KB: la GPU escribe dentro (%s, %#llx+%llu, frame %llu): quien lea el espejo no lo ve\n",
+        NVN_LOG("espejo %#llx+%llu KB: la GPU escribe dentro (%s, %#llx+%llu, frame %llu)\n",
                 static_cast<unsigned long long>(it->first), static_cast<unsigned long long>(it->second.size >> 10), what,
                 static_cast<unsigned long long>(address), static_cast<unsigned long long>(size),
                 static_cast<unsigned long long>(frame_));
@@ -9626,7 +10026,12 @@ void Executor::note_gpu_write_vs_mirrors(uint64_t address, uint64_t size, const 
 // El espejo de [address, address + size) al día para este envío del juego, o nullptr (pequeño, sin memoria o sin
 // alinear: se copia como siempre). Puede cerrar el render pass para subir páginas.
 const Executor::Mirror* Executor::mirror(uint64_t address, uint64_t size, VkDeviceSize* offset, bool may_upload) {
-    if (size < kMirrorMin || !address) return nullptr;
+    if (size < kMirrorMin || !address || size > UINT64_MAX - address) return nullptr;
+    if (!may_upload) {
+        Mirror* m = checked_mirror(address, size, offset);
+        if (m) touch_mirror(*m);
+        return m;
+    }
     VkContext* c = vk();
     if (size > c->props.limits.maxStorageBufferRange) return nullptr;
     const VkDeviceSize align = std::max<VkDeviceSize>(c->props.limits.minStorageBufferOffsetAlignment, 16);
@@ -9636,7 +10041,6 @@ const Executor::Mirror* Executor::mirror(uint64_t address, uint64_t size, VkDevi
         --it;
         if (address + size <= it->first + it->second.size && (address - it->first) % align == 0) m = &it->second, base = it->first;
     }
-    if (!may_upload && (!m || m->checked != submit_index_)) return nullptr;
     if (!m) {
         if (auto it = mirrors_.find(address); it != mirrors_.end()) {  // más pequeño que esto: se sustituye
             mirror_bytes_ -= it->second.size * (it->second.direct ? Mirror::kVersions : 1);
@@ -9695,16 +10099,26 @@ const Executor::Mirror* Executor::mirror(uint64_t address, uint64_t size, VkDevi
             if (o->second.writers && o->first + o->second.size > address && written++ == 0)
                 first_at = o->first, first_size = o->second.size;
         if (written)
-            NVN_LOG("espejo nuevo %#llx+%llu KB: %u overlays escritos por la GPU dentro (el primero %#llx+%llu): quien lea el "
-                    "espejo no los ve\n", static_cast<unsigned long long>(address), static_cast<unsigned long long>(size >> 10),
+            NVN_LOG("espejo nuevo %#llx+%llu KB: %u overlays escritos por la GPU dentro (el primero %#llx+%llu)\n",
+                    static_cast<unsigned long long>(address), static_cast<unsigned long long>(size >> 10),
                     written, static_cast<unsigned long long>(first_at), static_cast<unsigned long long>(first_size));
     }
-    m->used_frame = frame_;
-    m->used_submit = submitted_.load(std::memory_order_relaxed) + 1;
+    touch_mirror(*m);
     *offset = address - base;
-    m->unread = mirror_batch_;
-    if (m->direct) m->version_submit[m->cur] = m->used_submit;
+#if defined(NVN_HAS_EXECUTOR_139_MIRROR_GPU_PARTS)
+    if (m->checked == submit_index_ && !m->gpu_dirty) return m;
+    // Validating an overlay can remove it. Do that before checking CPU pages so any bytes
+    // left over from a removed GPU source are replaced even if their CPU hash didn't change.
+    std::vector<GatherPart> parts;
+    if (mirror_parts_enabled() && !overlays_.empty() && overlay_maybe_in(base, m->size))
+        gather_collect(base, m->size, parts);
+    if (m->checked == submit_index_) {
+        mirror_gpu_parts(*m, base, parts, false);
+        return m;
+    }
+#else
     if (m->checked == submit_index_) return m;
+#endif
     // Revisión: las páginas que cambiaron (todas la primera vez), en tramos seguidos, por el staging. Vigilado, lo
     // dicen las escrituras que saltaron (y las páginas quedan cerradas antes de copiarlas); si no, el hash.
     static std::vector<std::pair<size_t, size_t>> byte_runs;  // (offset, bytes), reused under g_mutex
@@ -9739,8 +10153,13 @@ const Executor::Mirror* Executor::mirror(uint64_t address, uint64_t size, VkDevi
     if (m->direct) {
         // A copy no submit in flight reads (the in-use one read by this submit too: never that one); none free, the
         // oldest once its submit is done. Then all of it from the game's memory: a direct mirror changes whole.
-        m->checked = submit_index_;
-        if (!copy_bytes) return m;
+        if (!copy_bytes) {
+            m->checked = submit_index_;
+#if defined(NVN_HAS_EXECUTOR_139_MIRROR_GPU_PARTS)
+            mirror_gpu_parts(*m, base, parts, false);
+#endif
+            return m;
+        }
         const uint64_t done = completed_.load(std::memory_order_acquire);
         int pick = -1;
         for (int k = 1; k <= Mirror::kVersions && pick < 0; k++) {
@@ -9752,8 +10171,11 @@ const Executor::Mirror* Executor::mirror(uint64_t address, uint64_t size, VkDevi
             for (int v = 0; v < Mirror::kVersions; v++)
                 if (v != m->cur && m->version_submit[v] < m->version_submit[oldest]) oldest = v;
             if (m->version_submit[oldest] > submitted_.load(std::memory_order_relaxed) ||
-                !wait_submit_fence(m->version_submit[oldest], 250'000'000))
-                return m;  // (nothing to write into: this submit reads the last copy, as a late upload would)
+                !wait_submit_fence(m->version_submit[oldest], 250'000'000)) {
+                m->pages.clear();  // The hashes just collected never made it to a free version.
+                m->checked = 0;
+                return nullptr;
+            }
             pick = oldest;
         }
         std::optional<LoadTimer> copy_timer2;
@@ -9764,6 +10186,10 @@ const Executor::Mirror* Executor::mirror(uint64_t address, uint64_t size, VkDevi
         m->cur = pick;
         m->buffer = m->versions[pick];
         m->version_submit[pick] = submitted_.load(std::memory_order_relaxed) + 1;
+        m->checked = submit_index_;
+#if defined(NVN_HAS_EXECUTOR_139_MIRROR_GPU_PARTS)
+        mirror_gpu_parts(*m, base, parts, true);
+#endif
         return m;
     }
     std::optional<LoadTimer> copy_timer;
@@ -9789,6 +10215,9 @@ const Executor::Mirror* Executor::mirror(uint64_t address, uint64_t size, VkDevi
         if (!mirror_batch_barrier_) full_barrier(), mirror_batch_barrier_ = true;
         note_gpu_work();
         for (auto& [a, region] : copies) vkCmdCopyBuffer(cmd_, a.buffer, m->buffer, 1, &region);
+#if defined(NVN_HAS_EXECUTOR_139_MIRROR_GPU_PARTS)
+        mirror_gpu_parts(*m, base, parts, true);
+#endif
         prof_mirror_preloads_++;
         return m;
     }
@@ -9801,6 +10230,9 @@ const Executor::Mirror* Executor::mirror(uint64_t address, uint64_t size, VkDevi
         for (auto& [a, region] : copies) vkCmdCopyBuffer(cmd_, a.buffer, m->buffer, 1, &region);
         full_barrier();
     }
+#if defined(NVN_HAS_EXECUTOR_139_MIRROR_GPU_PARTS)
+    mirror_gpu_parts(*m, base, parts, !copies.empty());
+#endif
     return m;
 }
 
@@ -10005,11 +10437,48 @@ bool Executor::gather_collect(uint64_t address, uint64_t size, std::vector<Gathe
                 continue;
             }
         }
-        parts.push_back({o.buffer, o.offset, it->first, o.size, o.revision});
+        parts.push_back({o.buffer, o.offset, it->first, o.size, o.revision
+#if defined(NVN_HAS_EXECUTOR_139_MIRROR_GPU_PARTS)
+                         , o.writers
+#endif
+        });
         ++it;
     }
     return !parts.empty();
 }
+
+#if defined(NVN_HAS_EXECUTOR_139_MIRROR_GPU_PARTS)
+void Executor::mirror_gpu_parts(Mirror& m, uint64_t base, const std::vector<GatherPart>& parts, bool cpu_copied) {
+    m.gpu_dirty = false;
+    if (parts.empty()) {
+        m.gpu_parts.clear();
+        return;
+    }
+
+    std::vector<executor139::MirrorPart> sources;
+    sources.reserve(parts.size());
+    for (const GatherPart& part : parts)
+        sources.push_back({part.address, part.size, part.revision, part.offset, part.writers && part.buffer});
+    const auto copies = executor139::mirror_gpu_copy_regions(base, m.size, sources, m.gpu_parts, cpu_copied);
+    if (copies.empty()) return;
+
+    if (mirror_batch_) {
+        full_barrier();
+        mirror_batch_barrier_ = true;
+    } else {
+        split_why_ = "GPU-written bytes in a buffer mirror";
+        end_render_pass();
+        targets_changed_ = true;
+        full_barrier();
+    }
+    note_gpu_work();
+    for (const executor139::MirrorCopy& copy : copies) {
+        const VkBufferCopy region{copy.source_offset, copy.destination_offset, copy.size};
+        vkCmdCopyBuffer(cmd_, parts[copy.source_index].buffer, m.buffer, 1, &region);
+    }
+    if (!mirror_batch_) full_barrier();
+}
+#endif
 
 bool Executor::gather_snapshot_current(GatherSnapshot& snap, const GatherJob& job) {
     if (!nnsdk::watch::watchable(job.address, job.size) || snap.parts.size() != job.parts.size()) return false;
@@ -11087,17 +11556,22 @@ void Executor::dispatch(const cmd::Dispatch& v) {
         snprintf(name, sizeof name, "vigia_cs_%016llx", static_cast<unsigned long long>(cs->print));
         dump_stage_code(*cs, name);
     }
-    // Las uniones de overlays, antes de los descriptores (ver prepare_dispatch_overlays). Tras descartar los dispatch que
-    // no se ejecutan (sin overlays para ellos) y con writer_ ya puesto (watch_nan). Los argumentos indirectos ya se
-    // miraron: si una unión se traga su overlay, su hueco sigue intacto hasta que acabe este envío, y se leen antes.
-    const uint32_t snapshot_reads = prepare_dispatch_overlays();
     auto skipped = [&](const char* why) {  // DEPURACIÓN
         static int logged = 0;
         if (vigilar_nan_ && logged++ < 64) NVN_LOG("[vigía] dispatch descartado (%s): %s\n", why, writer_.c_str());
     };
+    // Preparing writable overlays already marks them GPU-written. A deferred dispatch must leave them alone.
+    constexpr int S = static_cast<int>(Stage::Compute);
+    const ProgramStage* stages[kStages] = {};
+    stages[S] = cs;
+    Layout& l = layout(stages);
+    if (!l.pipeline) return skipped("sin layout");
+    const VkPipeline p = compute_pipeline(*cs, l);
+    if (!p) return skipped("sin pipeline");
+    // An indirect argument's old overlay slot remains intact through this submission even if merged here.
+    const uint32_t snapshot_reads = prepare_dispatch_overlays();
     end_render_pass();
     targets_changed_ = true;
-    const int S = static_cast<int>(Stage::Compute);
     const StageBindings& sb = st_.bindings[S];
     // DEPURACIÓN (registro): un compute que escribe un SSBO de ≤ 4 KB (en MH Rise, el histograma y la exposición): sus
     // uniform buffers del juego al log, una vez cada 30 frames por shader (los parámetros de la medida, c3/c4).
@@ -11140,18 +11614,12 @@ void Executor::dispatch(const cmd::Dispatch& v) {
         textures.push_back(b);
     }
 
-    const ProgramStage* stages[kStages] = {};
-    stages[S] = cs;
     // Arrays bindless (set 1): las sondas de reflexión que mezcla el compute 140589 (c6[0xc83c], sampler 263).
-    Layout* early_layout = cs->shader.has_bindless_set && fast_bindless_ ? &layout(stages) : nullptr;  // como en draw()
     const VkDescriptorSet bindless = cs->shader.has_bindless_set ? [&] {
         LoadTimer timer(*this, kLdBindless);
-        return bindless_set(stages, early_layout ? early_layout->bindless : VK_NULL_HANDLE);
+        return bindless_set(stages, fast_bindless_ ? l.bindless : VK_NULL_HANDLE);
     }() : VK_NULL_HANDLE;
     if (cs->shader.has_bindless_set && !bindless) return skipped("sin set bindless");
-    Layout& l = early_layout ? *early_layout : layout(stages);
-    VkPipeline p = compute_pipeline(*cs, l);
-    if (!p) return skipped("sin pipeline");
     // c0 del driver: handles de textura y tabla de storage buffers (dirección real y tamaño; el shader
     // calcula cada acceso como dirección − base y el buffer enlazado empieza en esa dirección).
     uint8_t driver[kComputeDriverSize] = {};
@@ -11356,8 +11824,19 @@ void Executor::dispatch(const cmd::Dispatch& v) {
     // This and the post-dispatch barrier form ALL -> COMPUTE -> ALL, including after a fragment-only NVN barrier.
     sync_memory(cmd_, prior_writes, dispatch_access);
     bind_compute_pipeline(p);
+#if defined(NVN_HAS_CPU_WORK)
+    const bool bind1 = cpu_.compute.need_set1(cpu_.compute_skip, l.pipeline, bindless);
+    if (cpu_.compute_skip && bind1 && nvnshader::kBindlessSet == 1) {
+        const VkDescriptorSet both[] = {set, bindless};
+        vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, l.pipeline, 0, 2, both, 0, nullptr);
+    } else {
+        vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, l.pipeline, 0, 1, &set, 0, nullptr);
+        if (bind1) vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, l.pipeline, nvnshader::kBindlessSet, 1, &bindless, 0, nullptr);
+    }
+#else
     vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, l.pipeline, 0, 1, &set, 0, nullptr);
     if (bindless) vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, l.pipeline, nvnshader::kBindlessSet, 1, &bindless, 0, nullptr);
+#endif
     prof_gpu_mark("compute");
     if (crumbs_on_) {
         char label[64];
@@ -11395,7 +11874,10 @@ void Executor::dispatch(const cmd::Dispatch& v) {
                              nullptr, 0, nullptr);
         prof_writebacks_++;
         finish(true);  // espera a la GPU; los datos siguen en el staging hasta que se reutilice el contexto
-        for (const Writeback& w : writebacks) memcpy(reinterpret_cast<void*>(w.address), w.staging, w.size);
+        for (const Writeback& w : writebacks) {
+            memcpy(reinterpret_cast<void*>(w.address), w.staging, w.size);
+            cpu_wrote_mirrors(w.address, w.size);
+        }
         begin();
     }
     if (!read_ranges.empty()) read_after_dispatch(*cs, x, y, z, read_ranges, read_inputs);  // DEPURACIÓN
@@ -11411,7 +11893,12 @@ PicturePath Executor::blit(Texture& t, const VkRect2D& crop, VkImage dst, VkForm
     // Con el frame del juego por encima de ~28,5 ms ya no caben los 33,3 ms: entonces el blit lineal (~0,5 ms), con
     // histéresis para no cambiar de nitidez a cada frame. <datos>/fsr_always: FSR siempre, como antes.
     bool fsr_ok = true;
-    if (!NVN_FLAG("fsr_always")) {
+    bool guard_fsr = !NVN_FLAG("fsr_always");
+#if __has_include("sgsr1/sgsr1.h")
+    // SGSR draws directly into the swapchain and does not use the two-pass FSR budget.
+    if (direct_fsr && NVN_FLAG("sgsr")) guard_fsr = false;
+#endif
+    if (guard_fsr) {
         const int64_t gpu = frame_gpu_ns_.load(std::memory_order_relaxed);
         // (por lo que dura el frame ahora: 30 y 60 con sus medidas; otro límite del menú, dejando sitio a los ~4,8 ms del FSR)
         const int64_t period = frame_period_ns();
@@ -11955,8 +12442,8 @@ long available_kb() {
 }  // namespace
 
 // Claim the key before a foreground build. If warm-up already owns it, join its publication.
-// building: one the warm-up is still on goes to async_builds_ instead of being waited for (true).
-std::optional<Executor::PipelineBuild> Executor::warm_take(uint64_t h, bool* building) {
+// Give an unfinished job to the caller when the draw or dispatch can wait until a later frame.
+std::optional<Executor::PipelineBuild> Executor::warm_take(uint64_t h, PipelineFuture* building) {
     if (!warm_started_) return {};
     PipelineFuture build;
     {
@@ -11969,8 +12456,7 @@ std::optional<Executor::PipelineBuild> Executor::warm_take(uint64_t h, bool* bui
     }
     if (build.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
         if (building) {
-            async_builds_[h] = std::move(build);
-            *building = true;
+            *building = std::move(build);
             return {};
         }
         ++prof_warm_waits_;
@@ -12025,18 +12511,23 @@ int pipeline_worker_count() {
 }
 }  // namespace
 
-Executor::PipelineFuture Executor::enqueue_pipeline(PipelineTask task, bool first_use) {
+Executor::PipelineFuture Executor::enqueue_pipeline(PipelineTask task, PipelineQueue queue) {
     std::call_once(pipeline_workers_once_, [this] {
         const int workers = pipeline_worker_count();
         NVN_LOG("pipelines: %d worker thread(s)\n", workers);
         for (int i = 0; i < workers; ++i) std::thread([this] { async_loop(); }).detach();
     });
     auto result = task.get_future().share();
-    pipeline_jobs_live_.fetch_add(1, std::memory_order_acq_rel);
     {
         std::lock_guard lock(async_mutex_);
-        if (first_use) async_queue_.push_front(std::move(task));
-        else async_queue_.push_back(std::move(task));
+        if (queue == kWarmJob) {
+            async_queue_[queue].push_back(std::move(task));
+        } else {
+            async_queue_[queue].push_front(std::move(task));
+            hud::shader_queued();
+            g_drop_stats.pipelines_async.fetch_add(1, std::memory_order_relaxed);
+        }
+        pipeline_jobs_live_.fetch_add(1, std::memory_order_acq_rel);
     }
     async_cv_.notify_one();
     return result;
@@ -12048,13 +12539,20 @@ void Executor::async_loop() {
     pin_background_thread();  // núcleos pequeños (lo crea NvnSubmit, que está en los grandes)
     for (;;) {
         PipelineTask job;
+        PipelineQueue queue;
         {
             std::unique_lock lock(async_mutex_);
-            async_cv_.wait(lock, [&] { return !async_queue_.empty(); });
-            job = std::move(async_queue_.front());
-            async_queue_.pop_front();
+            // One missing compute can hold back a whole pass. First-use jobs precede warm-up.
+            async_cv_.wait(lock, [&] {
+                queue = !async_queue_[kComputeJob].empty() ? kComputeJob :
+                        !async_queue_[kGraphicsJob].empty() ? kGraphicsJob : kWarmJob;
+                return !async_queue_[queue].empty();
+            });
+            job = std::move(async_queue_[queue].front());
+            async_queue_[queue].pop_front();
         }
         job();
+        if (queue != kWarmJob) hud::shader_done();
         pipeline_jobs_live_.fetch_sub(1, std::memory_order_acq_rel);
     }
 }
@@ -12342,7 +12840,7 @@ void Executor::warm_up() {
             if (result.status != VK_SUCCESS) std::copy(std::begin(rec.module), std::end(rec.module), result.modules);
             return result;
         });
-        auto build = enqueue_pipeline(std::move(task), false);
+        auto build = enqueue_pipeline(std::move(task), kWarmJob);
         warm_builds_.emplace(h, build);
         in_flight.push_back(std::move(build));
     }
@@ -12447,6 +12945,14 @@ void Executor::profile_frame() {
     if (prof_count_checked_)
         NVN_LOG("perfil multi-draw: %.1f per frame with the draw count check\n", prof_count_checked_ / double(period));
     prof_count_checked_ = 0;
+#ifdef NVN_HAS_CMD_THREAD
+    {
+        uint64_t calls, direct, waits, wait_ns;
+        cmd_thread_stats(&calls, &direct, &waits, &wait_ns);
+        if (calls || direct) NVN_LOG("VkRecord per frame: %.1f queued, %.1f direct, %.1f waits (%.3f ms)\n",
+            calls / double(period), direct / double(period), waits / double(period), wait_ns / (1e6 * period));
+    }
+#endif
     NVN_LOG("perfil fsr: %llu de %d frames con el blit por la guarda (frame del juego > %.1f ms)\n",
             static_cast<unsigned long long>(prof_fsr_guard_frames_), period, (frame_period_ns() < 20'000'000 ? kFsrOffNs60 : kFsrOffNs) / 1e6);
     prof_fsr_guard_frames_ = 0;

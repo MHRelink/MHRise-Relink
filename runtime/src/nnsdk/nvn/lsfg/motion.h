@@ -13,17 +13,25 @@
 //        and none (on the coarsest, the best whole-texel offset within +-4), then a few steps of Lucas-Kanade against
 //        the template's own gradients (the inverse search) put it below a texel;
 //     2. a vector per texel (fg_densify): the patches that cover it, each weighted by how well it fits right there;
+//     3. (optional, finest level) the component-wise 3x3 median (fg_median) removes stray vectors;
 //   then each pixel of the picture between (fg_warp) follows both fields back to where it was in A and in B; a vector
 //   that the other field doesn't send back (forward-backward check) marks something covered or uncovered, and the
 //   colour comes from the frame that sees it. Where both agree, A and B averaged (bicubic samples, as sharp as the real
-//   frames); a pixel the same in both (the HUD, still scenery) keeps B's.
-// Shaders: shaders/fg_*.comp (tools/shaders.sh). A build whose spirv.h doesn't have them yet can't make one
+//   frames); a pixel the same in both (the HUD, still scenery) keeps B's. The optional HUD warp also rejects samples
+//   that land on a static overlay when following motion underneath it.
+// Shaders: shaders/fg_*.comp (tools/shaders.sh), plus the optional motion_filter assets. Without the base shaders,
 // (available() false): the presenter goes on with LSFG alone.
 
 #include <string>
 #include <vector>
 
 #include "nnsdk/nvn/lsfg/generator.h"
+
+#if __has_include("motion_filter/fg_median.h") && __has_include("motion_filter/fg_warp.h")
+#define NVN_LSFG_MOTION_FILTER 1
+#else
+#define NVN_LSFG_MOTION_FILTER 0
+#endif
 
 namespace nvn::lsfg {
 
@@ -61,7 +69,13 @@ public:
     uint32_t sets() const override { return kSets; }
 
 private:
-    enum Pass { kLuma, kDown, kPatch, kDensify, kWarp, kPasses };
+    enum Pass {
+        kLuma, kDown, kPatch, kDensify,
+#if NVN_LSFG_MOTION_FILTER
+        kMedian,
+#endif
+        kWarp, kPasses
+    };
     static constexpr int kLevels = 4;  // from the finest (1/2, 1/3 or 1/4 of the picture) down, halving (fewer if small)
     struct Pipeline {
         VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
@@ -70,7 +84,7 @@ private:
     };
     // Per parity of B's frame (n % 2): luma, the downs (level 1 up), and per way (0: A to B, 1: B to A) and level the
     // patch and densify passes; and the warp
-    static constexpr uint32_t kSets = 2 * (1 + kLevels + 2 * kLevels * 2 + 1);
+    static constexpr uint32_t kSets = 2 * (1 + kLevels + 2 * kLevels * 2 + 1) + 2 * NVN_LSFG_MOTION_FILTER;
 
     void add(Image& image, VkExtent2D extent, VkFormat format, VkFormat view_format, VkImageUsageFlags usage,
              VkImageCreateFlags flags = 0);
@@ -94,12 +108,18 @@ private:
     VkDescriptorPool pool_ = VK_NULL_HANDLE;
     VkDescriptorSet luma_set_[2]{}, down_set_[2][kLevels]{}, patch_set_[2][2][kLevels]{}, dense_set_[2][2][kLevels]{},
         warp_set_[2]{};
+#if NVN_LSFG_MOTION_FILTER
+    VkDescriptorSet median_set_[2]{};
+#endif
     std::vector<Image*> all_;
     VkDeviceMemory memory_ = VK_NULL_HANDLE;
     VkDeviceSize bytes_ = 0;
 
     Image frames_[2], lum_[2][kLevels];             // the pictures and their luma levels, by parity
     Image patches_[2][kLevels], flows_[2][kLevels];  // by way (A to B, B to A) and level
+#if NVN_LSFG_MOTION_FILTER
+    Image smooth_[2];  // filtered finest flows, one per direction
+#endif
     Image output_;
 };
 

@@ -90,7 +90,7 @@ final class ShaderPackBuildDialog {
                         });
                         ShaderPack.Info info = ShaderPack.activate(stage, data);
                         quietSuccess = launch != null && skipped == 0;
-                        result = chinese ? "着色器包已生成：" + info.warm + " 个计算着色器。" : ShaderPack.describe(info) + ".";
+                        result = chinese ? "着色器包已生成：" + info.shaders + " 个变体（含 " + info.computes + " 个计算着色器）。" : ShaderPack.describe(info) + ".";
                         if (launch == null) result += chinese ? " 下次启动时预热。" : " Warm-up begins next launch.";
                         if (skipped > 0) result += chinese ? " 已跳过不可读条目或 DLC：" + skipped : " Skipped entries or DLC: " + skipped;
                     }

@@ -37,9 +37,9 @@ if ([IO.Path]::GetFullPath($properties.storeFile) -ne [IO.Path]::GetFullPath($ke
     throw 'Signing properties point to a different keystore.'
 }
 
-$buildRoot = [IO.Path]::GetFullPath((Join-Path $root 'build'))
+$buildRoot = if ($env:RISE_BUILD_ROOT) { [IO.Path]::GetFullPath($env:RISE_BUILD_ROOT) } else { [IO.Path]::GetFullPath((Join-Path $root 'build')) }
 $buildStamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-$apkName = 'MHRise-Relink-v1.2.8-signed-' + $buildStamp + '.apk'
+$apkName = 'MHRise-Relink-v1.2.9-signed-' + $buildStamp + '.apk'
 $apkPath = [IO.Path]::GetFullPath((Join-Path $buildRoot $apkName))
 $stagePath = [IO.Path]::GetFullPath((Join-Path $buildRoot ('apk-stage-' + $buildStamp)))
 if (-not $apkPath.StartsWith($buildRoot + [IO.Path]::DirectorySeparatorChar,

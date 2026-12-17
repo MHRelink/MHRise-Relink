@@ -37,7 +37,8 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
         System.loadLibrary("nier");
     }
 
-    static native void nativeTouch(long buttons, int sticksOn, float lx, float ly, float rx, float ry);
+    static native void nativeTouch(long buttons, int sticksOn, int cameraAxes, float lx, float ly, float rx, float ry);
+    static native int nativeCameraSwipe(float dx, float dy, boolean eligible);
     static native int nativeTouchState();
     static native void nativeHudPosition(int part, float x, float y);
     @Override public int gameTouchState() { return nativeTouchState(); }
@@ -244,6 +245,7 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
         // Prepare the selected model before NativeActivity starts the renderer, even without opening settings.
         if (gameFolder != null && new File(gameFolder, "fg_mako").exists()) SettingsMenu.makoAvailable(this, gameFolder);
         super.onCreate(state);
+        ShaderPack.init(getFilesDir());
         ModFiles.restoreSharedRoot(getFilesDir(), gameFolder);
         // Expand into the cutout (Settings → Display): the game's window over the strip beside the camera too
         if (gameFolder != null && new Ini(gameFolder).on("cutout")) {
@@ -510,6 +512,7 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
 
     @Override
     protected void onDestroy() {
+        dismissModProgress();
         if (controls != null) controls.optional().close();
         // NativeActivity will tear down the runtime. Let parked threads finish cleanup with audio paused.
         RuntimeLifecycle.update(false, true);
@@ -575,10 +578,19 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
     // ---- TouchPad.Host ----
 
     @Override
-    public void send(long buttons, int sticksOn, float lx, float ly, float rx, float ry) {
+    public void send(long buttons, int sticksOn, int cameraAxes, float lx, float ly, float rx, float ry) {
         try {
-            nativeTouch(buttons, sticksOn, lx, ly, rx, ry);
+            nativeTouch(buttons, sticksOn, cameraAxes, lx, ly, rx, ry);
         } catch (UnsatisfiedLinkError ignored) {
+        }
+    }
+
+    @Override
+    public int cameraSwipe(float dx, float dy, boolean eligible) {
+        try {
+            return nativeCameraSwipe(dx, dy, eligible) & 3;
+        } catch (UnsatisfiedLinkError ignored) {
+            return 0;
         }
     }
 
@@ -667,7 +679,7 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
 
     private static final int PICK_IMAGE = 41, EXPORT_LAYOUT = 42, IMPORT_LAYOUT = 43, IMPORT_MOD = 44, IMPORT_CHEATS = 45, IMPORT_DRIVER = 46, IMPORT_DLL = 47;
     private static final int SAVE_ZIP = 48, SAVE_FOLDER = 49, CONVERT_ZIP = 50, CONVERT_FOLDER = 51, SAVE_OUT = 52, LEARN_ZIP = 53, LEARN_FOLDER = 54;
-    private static final int IMPORT_SHADERS = 55, QUEST_FILES = 56, QUEST_FOLDER = 57;
+    private static final int IMPORT_SHADERS = 55, QUEST_FILES = 56, QUEST_FOLDER = 57, EXPORT_SHADERS = 58;
     private Controls.Ctl imageFor;      // the control a picked image goes to
     private Runnable afterPick;         // the menu or the editor's dialog, shown again
     private java.util.function.Consumer<android.graphics.Bitmap> optionalImage;
@@ -731,6 +743,33 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
         start(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), IMPORT_SHADERS);
     }
 
+    void exportShaders() {
+        start(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/zip")
+                .putExtra(Intent.EXTRA_TITLE, "rise-shaders.zip"), EXPORT_SHADERS);
+    }
+
+    private void shadersExported(Uri uri) {
+        File data = SettingsMenu.gameFolder(this);
+        if (uri == null || data == null) {
+            new SettingsMenu(this, controls).show();
+            return;
+        }
+        Toast.makeText(this, "Exporting shaders…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            String done;
+            try {
+                done = "Shaders: " + ShaderPack.export(getContentResolver(), uri, data);
+            } catch (java.io.IOException | RuntimeException e) {
+                done = "Couldn't export them: " + e.getMessage();
+            }
+            final String msg = done;
+            runOnUiThread(() -> {
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+                if (!isFinishing()) new SettingsMenu(this, controls).show();
+            });
+        }, "ShaderPack").start();
+    }
+
     void importQuests(boolean folder) {
         if (folder) start(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), QUEST_FOLDER);
         else start(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
@@ -764,6 +803,12 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
         }, "QuestImport").start();
     }
 
+    private android.app.Dialog modProgress;
+    private void dismissModProgress() {
+        if (modProgress != null) modProgress.dismiss();
+        modProgress = null;
+    }
+
     void importModAs(Uri uri, String kind) { importInto(IMPORT_MOD, uri, kind); }
 
     private void importInto(int request, Uri uri) { importInto(request, uri, null); }
@@ -774,7 +819,8 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
             new SettingsMenu(this, controls).show();
             return;
         }
-        Toast.makeText(this, "Adding it…", Toast.LENGTH_SHORT).show();
+        if (request == IMPORT_MOD) modProgress = ModFiles.showProgress(this);
+        if (modProgress == null) Toast.makeText(this, "Adding it…", Toast.LENGTH_SHORT).show();
         new Thread(() -> {
             String done;
             try {
@@ -787,8 +833,13 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
                 else if (request == IMPORT_DRIVER) done = "Driver added: " + Drivers.unpack(this, uri) + ". Choose it in the list to use it.";
                 else done = "Lossless.dll imported (" + Drivers.importDll(this, uri, data) + "). It's used from the next start.";
             } catch (PcModConversion.Unknown e) {
-                runOnUiThread(() -> new SettingsMenu(this, controls).askPakKind(uri));
+                runOnUiThread(() -> {
+                    dismissModProgress();
+                    if (!isFinishing() && !isDestroyed()) new SettingsMenu(this, controls).askPakKind(uri);
+                });
                 return;
+            } catch (ModFiles.NothingToAdd e) {
+                done = e.getMessage();
             } catch (java.io.IOException | RuntimeException e) {
                 done = "Couldn't add it: " + e.getMessage();
             }
@@ -798,6 +849,8 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
             final boolean scripts = added != null && ModFiles.lastImportScripts;
             final String msg = done;
             runOnUiThread(() -> {
+                if (request == IMPORT_MOD) dismissModProgress();
+                if (isFinishing() || isDestroyed()) return;
                 boolean restart = added != null && modsChanged(gameFiles, scripts);
                 Toast.makeText(this, msg + (scripts && !restart ? ". Its scripts load without a restart." : "."),
                         Toast.LENGTH_LONG).show();
@@ -957,6 +1010,8 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
         if (request == IMPORT_MOD || request == IMPORT_CHEATS || request == IMPORT_DRIVER || request == IMPORT_DLL
                 || request == IMPORT_SHADERS) {
             importInto(request, uri);
+        } else if (request == EXPORT_SHADERS) {
+            shadersExported(uri);
         } else if (request == QUEST_FILES || request == QUEST_FOLDER) {
             questsPicked(request, result == RESULT_OK ? data : null);
         } else if (request == SAVE_ZIP || request == SAVE_FOLDER || request == CONVERT_ZIP || request == CONVERT_FOLDER

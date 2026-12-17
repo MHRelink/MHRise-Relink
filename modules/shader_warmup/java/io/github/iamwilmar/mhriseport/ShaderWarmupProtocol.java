@@ -23,9 +23,18 @@ final class ShaderWarmupProtocol {
         return "1".equals(values.get("version")) ? values : null;
     }
 
+    static boolean current(Map<String, String> status, int pid, long processStart, long now) {
+        String run = status == null ? null : status.get("run_id");
+        if (run == null || !run.startsWith(pid + "-") || !RUN_ID.matcher(run).matches()) return false;
+        try {
+            long started = Long.parseLong(run.substring(run.indexOf('-') + 1));
+            return started >= processStart && started <= now;
+        } catch (NumberFormatException invalid) { return false; }
+    }
+
     static String control(String runId, String command) {
         if (runId == null || !RUN_ID.matcher(runId).matches() ||
-                !("pause".equals(command) || "continue".equals(command) || "skip".equals(command)))
+                !("pause".equals(command) || "continue".equals(command) || "skip".equals(command) || "background".equals(command)))
             throw new IllegalArgumentException("invalid warm-up command");
         return "version=1\nrun_id=" + runId + "\ncommand=" + command + "\n";
     }

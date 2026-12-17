@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import java.io.File;
+import java.io.RandomAccessFile;
 import java.util.ArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -41,6 +42,7 @@ final class RiseOptionalModules {
         void load(SharedPreferences prefs) {}
         void attach(Context context) {}
         void settings(Menu ui, int page) {}
+        boolean upscaler(Menu ui) { return false; }
         void luaSettings(Menu ui, GameActivity activity) {}
         void exportTo(JSONObject json) throws JSONException {}
         void importFrom(JSONObject json) throws JSONException {}
@@ -107,14 +109,21 @@ final class RiseOptionalModules {
         void resetHudLayout(float[][] positions) {}
     }
 
+    interface ShaderPackVariantSupport {
+        long fromSdf(long print, byte[] data, int controlOffset, int codeOffset, int codeSize) throws java.io.IOException;
+        long fromPack(long print, RandomAccessFile pack, long codeOffset, byte[] control, int codeSize, int stage)
+                throws java.io.IOException;
+    }
+
     private static final String[] CLASSES = {"RiseWheelRetention", "RiseAutoRun", "RiseDrawDistanceModule",
             "RiseGyroMotionModule", "RiseGameRumbleModule", "RiseSceneLayoutModule", "RiseLoadingControlsModule",
             "RiseWheelIconsModule", "RiseControllerBindingsModule", "RisePerformanceHudModule",
-            "RiseBindlessArraysModule", "RiseMesaCacheModule", "RiseBakedDriverModule", "RiseWheelGlowModule",
+            "RiseBindlessArraysModule", "RiseMesaCacheModule", "RiseWheelGlowModule",
             "RiseControlsExportModule", "RiseHudProbeModule", "RisePalamuteRide", "RiseComboBranchesOnly",
             "RiseWirebugMode", "RiseWheelCameraSwipe", "RiseHudAdjustmentModule", "RiseLuaReloadModule",
             "RisePowerHudModule", "RiseWheelCombosModule", "RiseQuestTouchA", "RiseThermalHudModule", "RiseRadialTouch", "RiseItemBarTouch",
-            "RiseLanDiagnosticsModule", "RiseOtherHuntersCompanionsModule", "RiseWidescreenMenuMapModule", "RiseShaderWarmupModule"};
+            "RiseLanDiagnosticsModule", "RiseOtherHuntersCompanionsModule", "RiseWidescreenMenuMapModule", "RiseShaderWarmupModule", "RiseSgsr1Module",
+            "RiseHighFpsModule", "RisePresentGridModule", "RiseCpuWorkModule", "RiseWidescreenFovModule"};
     static final Module ACTION_BARS = loadActionBars();
     static final RiseOptionalModules EMPTY = new RiseOptionalModules();
     private final ArrayList<Module> modules = new ArrayList<>();
@@ -130,6 +139,30 @@ final class RiseOptionalModules {
             System.err.println("[optional action bars] " + error);
         }
         return new Module() {};
+    }
+    private static final ShaderPackVariantSupport SHADER_PACK_VARIANTS = loadShaderPackVariants();
+    private static ShaderPackVariantSupport loadShaderPackVariants() {
+        try {
+            return (ShaderPackVariantSupport) Class.forName(
+                    "io.github.iamwilmar.mhriseport.RiseShaderPackBuilderModule", false,
+                    RiseOptionalModules.class.getClassLoader()).getDeclaredConstructor().newInstance();
+        } catch (ClassNotFoundException removed) {
+            // Removing shader_pack_builder restores print-only builder identities.
+        } catch (ReflectiveOperationException | LinkageError | RuntimeException unavailable) {
+            System.err.println("[shader pack builder] Variant support unavailable: " + unavailable);
+        }
+        return null;
+    }
+    static ShaderPackVariantSupport shaderPackVariantSupport() { return SHADER_PACK_VARIANTS; }
+    static ShaderPack.Source runtimeShaders() throws java.io.IOException {
+        try {
+            return (ShaderPack.Source) Class.forName("io.github.iamwilmar.mhriseport.RuntimeShaderJournal")
+                    .getDeclaredConstructor().newInstance();
+        } catch (ClassNotFoundException removed) {
+            return null;
+        } catch (ReflectiveOperationException | LinkageError failure) {
+            throw new java.io.IOException("Runtime shader journal unavailable", failure);
+        }
     }
     static void shaderPackBuildAction(android.app.Activity activity, File data, DumpScanner.Result game,
                                       boolean chinese, java.util.function.BiConsumer<String, Runnable> add) {
@@ -173,6 +206,22 @@ final class RiseOptionalModules {
         }
     }
 
+    static String syncLooseNatives(File data) throws java.io.IOException {
+        try {
+            Class<?> type = Class.forName("io.github.iamwilmar.mhriseport.LooseNatives", false,
+                    RiseOptionalModules.class.getClassLoader());
+            return (String) type.getDeclaredMethod("sync", File.class).invoke(null, data);
+        } catch (ClassNotFoundException removed) {
+            return null;
+        } catch (java.lang.reflect.InvocationTargetException failure) {
+            Throwable cause = failure.getCause();
+            if (cause instanceof java.io.IOException) throw (java.io.IOException) cause;
+            if (cause instanceof RuntimeException) throw (RuntimeException) cause;
+            throw new java.io.IOException("Loose natives sync failed", cause);
+        } catch (ReflectiveOperationException | LinkageError | RuntimeException failure) {
+            throw new java.io.IOException("Loose natives sync module could not start", failure);
+        }
+    }
     static void prepareLaunch(Context context) {
         for (String name : CLASSES) {
             try {
@@ -223,6 +272,7 @@ final class RiseOptionalModules {
     }
     int size() { return modules.size(); }
     void settings(Menu ui, int page) { for (Module m : modules) m.settings(ui, page); }
+    boolean upscaler(Menu ui) { for (Module m : modules) if (m.upscaler(ui)) return true; return false; }
     void luaSettings(Menu ui, GameActivity activity) { for (Module m : modules) m.luaSettings(ui, activity); }
     void wheelSettings(Menu ui, int wheel) { for (Module m : modules) m.wheelSettings(ui, wheel); }
     boolean wheelCameraSwipe(int wheel) { for (Module m : modules) if (m.wheelCameraSwipe(wheel)) return true; return false; }
