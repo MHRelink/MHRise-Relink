@@ -37,12 +37,16 @@ public:
         if (!fb) return fail("swapchain framebuffer unavailable");
 
         VkClearValue black{};
+        const bool skip_clear = no_clear_pass_ && offset.x == 0 && offset.y == 0 &&
+                                output.width == screen.width && output.height == screen.height;
         VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-        begin.renderPass = pass_;
+        begin.renderPass = skip_clear ? no_clear_pass_ : pass_;
         begin.framebuffer = fb;
         begin.renderArea = {{0, 0}, screen};
-        begin.clearValueCount = 1;
-        begin.pClearValues = &black;
+        if (!skip_clear) {
+            begin.clearValueCount = 1;
+            begin.pClearValues = &black;
+        }
         vkCmdBeginRenderPass(cmd, &begin, VK_SUBPASS_CONTENTS_INLINE);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
         const VkViewport vp{static_cast<float>(offset.x), static_cast<float>(offset.y), static_cast<float>(output.width),
@@ -103,9 +107,10 @@ private:
             if (vkDeviceWaitIdle(c->device) != VK_SUCCESS) return fail("vkDeviceWaitIdle");
             forget_swapchain();
             vkDestroyPipeline(c->device, pipeline_, nullptr);
+            if (no_clear_pass_) vkDestroyRenderPass(c->device, no_clear_pass_, nullptr);
             vkDestroyRenderPass(c->device, pass_, nullptr);
             pipeline_ = VK_NULL_HANDLE;
-            pass_ = VK_NULL_HANDLE;
+            pass_ = no_clear_pass_ = VK_NULL_HANDLE;
         }
         if (!c->push_descriptor) return fail("VK_KHR_push_descriptor unavailable");
         push_ = reinterpret_cast<PFN_vkCmdPushDescriptorSetKHR>(vkGetDeviceProcAddr(c->device, "vkCmdPushDescriptorSetKHR"));
@@ -227,6 +232,11 @@ private:
             return fail("vkCreateGraphicsPipelines");
         }
         pass_ = pass;
+        // Changing only loadOp keeps the pipeline and framebuffers compatible.
+        attachment.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        VkRenderPass no_clear_pass = VK_NULL_HANDLE;
+        if (vkCreateRenderPass(c->device, &rp, nullptr, &no_clear_pass) == VK_SUCCESS)
+            no_clear_pass_ = no_clear_pass;
         format_ = format;
         NVN_LOG("sgsr1: single-pass upscaler ready (format %d)\n", format);
         return true;
@@ -279,6 +289,7 @@ private:
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     VkRenderPass pass_ = VK_NULL_HANDLE;
+    VkRenderPass no_clear_pass_ = VK_NULL_HANDLE;
     VkPipeline pipeline_ = VK_NULL_HANDLE;
     std::unordered_map<VkImage, Target> targets_;
 };

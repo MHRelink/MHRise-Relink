@@ -100,8 +100,9 @@ inline void arrange(Image& out, const uint32_t* source, int stride, int width, i
 }
 
 #if defined(VK_VERSION_1_0)
+// False leaves the counter in data/region for the caller's transfer instead of recording a draw.
 bool record(std::shared_ptr<void>& lifetime, VkCommandBuffer cmd, VkImage image, VkExtent2D extent,
-            VkFormat format, const uint32_t* source, int stride, int width, int height, bool stats, bool bgra);
+            VkFormat format, void* data, VkDeviceSize capacity, VkBufferImageCopy& region, bool stats, bool bgra);
 void retire_image(VkImage image);
 #endif
 

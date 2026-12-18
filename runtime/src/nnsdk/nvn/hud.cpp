@@ -194,7 +194,7 @@ public:
                 region.imageExtent = {bw, bh, 1};
 #if __has_include("performance_hud/performance_hud.h")
                 if (!performance_hud::record(uploads.performance, cmd, image, extent, format,
-                        reinterpret_cast<const uint32_t*>(b.data), kStatsW, bw, bh, true, bgra))
+                        b.data, b.size, region, true, bgra))
 #endif
                     overlay_copy(cmd, b, image, region);
             }
@@ -207,7 +207,7 @@ public:
             region.imageExtent = {kW, kH, 1};
 #if __has_include("performance_hud/performance_hud.h")
             if (!performance_hud::record(uploads.performance, cmd, image, extent, format,
-                    reinterpret_cast<const uint32_t*>(b.data), kW, kW, kH, false, bgra))
+                    b.data, b.size, region, false, bgra))
 #endif
                 overlay_copy(cmd, b, image, region);
         }

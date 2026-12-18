@@ -235,7 +235,7 @@ void retire_image(VkImage image) {
 }
 
 bool record(std::shared_ptr<void>& lifetime, VkCommandBuffer cmd, VkImage image, VkExtent2D extent,
-            VkFormat format, const uint32_t* source, int stride, int width, int height, bool stats, bool bgra) {
+            VkFormat format, void* data, VkDeviceSize capacity, VkBufferImageCopy& region, bool stats, bool bgra) {
     static auto next_check = std::chrono::steady_clock::time_point{};
     static Settings options;
     const auto now = std::chrono::steady_clock::now();
@@ -247,8 +247,19 @@ bool record(std::shared_ptr<void>& lifetime, VkCommandBuffer cmd, VkImage image,
         return false;  // The default keeps the existing inexpensive transfer-only overlay.
     // Real and generated frames both arrive under window.cpp's presentation mutex.
     static Image overlay;
-    arrange(overlay, source, stride, width, height, stats, bgra, options, extent.width, extent.height);
+    const int stride = region.bufferRowLength ? region.bufferRowLength : region.imageExtent.width;
+    arrange(overlay, static_cast<const uint32_t*>(data), stride, region.imageExtent.width, region.imageExtent.height,
+            stats, bgra, options, extent.width, extent.height);
     if (overlay.pixels.empty()) return false;
+    const VkDeviceSize bytes = overlay.pixels.size() * sizeof(uint32_t);
+    // Glyphs are opaque. With an opaque backdrop the arranged RGBA bytes need no blending pass.
+    if (options.opacity == 100 && format == VK_FORMAT_R8G8B8A8_UNORM && bytes <= capacity) {
+        std::memcpy(data, overlay.pixels.data(), size_t(bytes));
+        region.bufferRowLength = region.bufferImageHeight = 0;
+        region.imageOffset = {overlay.x, overlay.y, 0};
+        region.imageExtent = {uint32_t(overlay.width), uint32_t(overlay.height), 1};
+        return false;
+    }
     static std::unordered_map<int, std::shared_ptr<Pipeline>> pipelines;
     static std::unordered_map<int, bool> unavailable;
     if (unavailable[format]) return false;
@@ -260,7 +271,6 @@ bool record(std::shared_ptr<void>& lifetime, VkCommandBuffer cmd, VkImage image,
         return false;
     }
     auto submission = std::static_pointer_cast<Submission>(lifetime);
-    const VkDeviceSize bytes = overlay.pixels.size() * sizeof(uint32_t);
     if (!submission || submission->pipeline != pipeline || submission->image != image || submission->capacity < bytes ||
         submission->extent.width != extent.width || submission->extent.height != extent.height) {
         submission = make_submission(pipeline, image, extent, format, bytes);

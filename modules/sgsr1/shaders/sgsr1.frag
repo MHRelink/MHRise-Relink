@@ -2,7 +2,7 @@
 // Snapdragon Game Super Resolution 1 (SGSR 1) scaling the game's picture straight into the swapchain image (fsr.cpp,
 // Display → Upscaler → SGSR 1): one pass, one output pixel per fragment, no intermediate image (FSR 1 needs two passes
 // and an image between them). Qualcomm's sgsr/v1/include/glsl/sgsr1_shader_mobile.frag
-// (https://github.com/SnapdragonStudios/snapdragon-gsr), its main and configuration as they are, with its texture
+// (https://github.com/SnapdragonStudios/snapdragon-gsr), with fixed texel offsets for the gathers, the texture
 // coordinate taken from the fragment's place in the picture instead of a vertex output, and the result clamped by the
 // UNORM target as Qualcomm's own clamp does. Under its licence:
 //
@@ -75,12 +75,11 @@ void main() {
 
     float edgeVote = abs(left.z - left.y) + abs(color[mode] - left.y) + abs(color[mode] - left.z);
     if (edgeVote > edgeThreshold) {
-        coord.x += ViewportInfo[0].x;
-
-        vec4 right = textureGather(ps0, coord + vec2(ViewportInfo[0].x, 0.0), OperationMode);
+        // The three neighbours are whole-texel offsets from the same gather footprint.
+        vec4 right = textureGatherOffset(ps0, coord, ivec2(2, 0), OperationMode);
         vec4 upDown;
-        upDown.xy = textureGather(ps0, coord + vec2(0.0, -ViewportInfo[0].y), OperationMode).wz;
-        upDown.zw = textureGather(ps0, coord + vec2(0.0, ViewportInfo[0].y), OperationMode).yx;
+        upDown.xy = textureGatherOffset(ps0, coord, ivec2(1, -1), OperationMode).wz;
+        upDown.zw = textureGatherOffset(ps0, coord, ivec2(1, 1), OperationMode).yx;
 
         float mean = (left.y + left.z + right.x + right.w) * 0.25;
         left = left - vec4(mean);
@@ -117,9 +116,7 @@ void main() {
         // smooth high contrast input
         deltaY = clamp(deltaY, -23.0 / 255.0, 23.0 / 255.0);
 
-        color.x = clamp((color.x + deltaY), 0.0, 1.0);
-        color.y = clamp((color.y + deltaY), 0.0, 1.0);
-        color.z = clamp((color.z + deltaY), 0.0, 1.0);
+        color.xyz += vec3(deltaY);  // The presenter only accepts UNORM targets, which clamp RGB on store.
     }
 
     out_Target0 = vec4(color.xyz, 1.0);  // (alpha isn't used)

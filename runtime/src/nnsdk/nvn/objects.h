@@ -238,41 +238,62 @@ struct DescriptorPool {
     void* memory_pool = nullptr;
     int64_t offset = 0;
     int count = 0;
+    // Sized on pool creation; update live entries through the registration methods.
     std::vector<TexturePoolEntry> textures;  // pool de texturas: id -> textura + vista
     std::vector<ResourceRef<Sampler>> samplers;
     // RegisterTexture may run on the resource thread while NvnSubmit resolves a handle.
     // A binding owns a copy of both the image identity and its registered view.
-    TexturePoolEntry texture_at(uint32_t id) const {
+    TexturePoolEntry texture_at(uint32_t id, const std::shared_ptr<const std::vector<TexturePoolEntry>>& cached = {}) const {
+        if (matches_texture_snapshot(cached)) return id < cached->size() ? (*cached)[id] : TexturePoolEntry{};
         std::lock_guard lock(entries_mutex);
         return id < textures.size() ? textures[id] : TexturePoolEntry{};
     }
     void register_texture(uint32_t id, const TexturePoolEntry& entry) {
         std::lock_guard lock(entries_mutex);
         textures[id] = entry;
+        published_texture_snapshot_.store(nullptr, std::memory_order_release);
         texture_snapshot_.reset();
     }
-    // One descriptor table per draw. Registrations publish a fresh snapshot on
-    // the next read; each entry still checks the resource's current generation.
+    // Rebuild lazily for bindless; entries still resolve by resource generation.
     auto texture_snapshot() const {
         std::lock_guard lock(entries_mutex);
-        if (!texture_snapshot_) texture_snapshot_ = std::make_shared<const std::vector<TexturePoolEntry>>(textures);
+        if (!texture_snapshot_) {
+            texture_snapshot_ = std::make_shared<const std::vector<TexturePoolEntry>>(textures);
+            published_texture_snapshot_.store(texture_snapshot_.get(), std::memory_order_release);
+        }
         return texture_snapshot_;
     }
     auto sampler_snapshot() const {
         std::lock_guard lock(entries_mutex);
-        if (!sampler_snapshot_) sampler_snapshot_ = std::make_shared<const std::vector<ResourceRef<Sampler>>>(samplers);
+        if (!sampler_snapshot_) {
+            sampler_snapshot_ = std::make_shared<const std::vector<ResourceRef<Sampler>>>(samplers);
+            published_sampler_snapshot_.store(sampler_snapshot_.get(), std::memory_order_release);
+        }
         return sampler_snapshot_;
     }
-    Sampler* sampler_at(uint32_t id) const {
+    bool matches_texture_snapshot(const std::shared_ptr<const std::vector<TexturePoolEntry>>& cached) const {
+        return cached && cached.get() == published_texture_snapshot_.load(std::memory_order_acquire);
+    }
+    bool matches_sampler_snapshot(const std::shared_ptr<const std::vector<ResourceRef<Sampler>>>& cached) const {
+        return cached && cached.get() == published_sampler_snapshot_.load(std::memory_order_acquire);
+    }
+    Sampler* sampler_at(uint32_t id, const std::shared_ptr<const std::vector<ResourceRef<Sampler>>>& cached = {}) const {
+        if (matches_sampler_snapshot(cached)) return id < cached->size() ? (*cached)[id].get() : nullptr;
         std::lock_guard lock(entries_mutex);
-        return id < samplers.size() ? samplers[id] : nullptr;
+        return id < samplers.size() ? samplers[id].get() : nullptr;
     }
     void register_sampler(uint32_t id, ResourceRef<Sampler> sampler);
     void register_sampler_builder(uint32_t id, const SamplerDesc& desc);
     void retire_sampler_builders();
 private:
+    void invalidate_sampler_snapshot_locked() {
+        published_sampler_snapshot_.store(nullptr, std::memory_order_release);
+        sampler_snapshot_.reset();
+    }
     mutable std::shared_ptr<const std::vector<TexturePoolEntry>> texture_snapshot_;
     mutable std::shared_ptr<const std::vector<ResourceRef<Sampler>>> sampler_snapshot_;
+    // Identity only; readers dereference the snapshot pinned by their own shared_ptr.
+    mutable std::atomic<const void*> published_texture_snapshot_{nullptr}, published_sampler_snapshot_{nullptr};
     struct BuilderSampler { Sampler value; ResourceRef<Sampler> ref; };
     std::map<uint32_t, BuilderSampler> builder_samplers;
     mutable std::mutex entries_mutex;
