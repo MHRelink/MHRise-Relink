@@ -331,8 +331,8 @@ final class SettingsMenu implements RiseOptionalModules.Menu {
                 true);
 
         header(tr("Performance overlay", "性能监视"));
-        note(tr("More lines under the FPS counter, each on its own. With any of them on, the counter becomes a small box "
-                + "that also shows how many of the fps are real when frame generation is on. All apply at once.", "在帧率下方显示所选指标。启用帧生成时也会显示实际渲染帧率。立即生效。"));
+        note(tr("Each metric works independently, even with the FPS counter off. With the counter on, REAL shows the game's own rate during frame generation.",
+                "各项独立显示，关闭帧率计数器不影响性能监视。开启计数器并使用插帧时，REAL 表示实际渲染帧率。"));
         flag(tr("Frame time", "帧时间"), tr("How long the game's frames take (ms), and the 1 % low: the fps of its slowest frames, "
                 + "which is what you feel as stutter.", "显示每帧耗时（毫秒）及 1% Low 帧率，反映最慢一组帧的表现。"), "no_hud_frametime", true);
         flag(tr("CPU usage", "CPU 占用率"), tr("How much of the phone's CPU the game uses, all cores together.", "游戏使用的 CPU 比例，合计所有核心。"), "no_hud_cpu", true);
@@ -415,7 +415,7 @@ final class SettingsMenu implements RiseOptionalModules.Menu {
                 new String[] {null, "texture_bias_1", "texture_bias_2"});
         header(tr("Textures", "纹理"));
         flag(tr("Anisotropic filtering", "各向异性过滤"),
-                tr("Sharper floors and walls at an angle in the distance. Off: a little cheaper for a weak GPU.", "让远处倾斜的地面与墙面更清晰。关闭可略微降低 GPU 负载。"),
+                tr("Sharper floors and walls at an angle. Turn off to reduce GPU work. Applies while playing.", "让远处倾斜的地面与墙面更清晰。关闭可降低 GPU 负载，游戏中切换即可生效。"),
                 "no_af", true);
         if (gpu.eds || gpu.vids) {  // (only where the driver has them; known after the game's first start)
             header(tr("Extensions", "扩展"));
@@ -641,8 +641,8 @@ final class SettingsMenu implements RiseOptionalModules.Menu {
                         + "time instead of letting them drop on every wait (Android 13 or newer). Usually a steadier pace.", "向 Android 13 及以上报告每帧的目标和实际耗时，帮助系统及时调频，使帧间隔更稳定。"),
                 "no_adpf", true);
         flag(tr("Game threads on the fast cores", "将游戏线程绑定至大核"),
-                tr("The three threads that build each frame go on the fast cores (if the phone has at least three). Off: "
-                        + "Android places them.", "设备至少有三个高性能核心时，将三个主要帧处理线程绑定至大核。关闭后由 Android 调度。"),
+                tr("Use the fast cores for frame processing. On supported 2+6 CPUs, the busiest thread can use the top two. Off: Android schedules them.",
+                        "将关键帧处理线程分配给高性能核心。支持分级的 2+6 处理器可将最繁忙的线程分配给最快的两个核心。关闭后由 Android 调度。"),
                 "no_affinity", true);
         header(tr("Memory and shaders", "内存与着色器"));
         flag(tr("Low memory", "低内存模式"),
@@ -1382,8 +1382,8 @@ final class SettingsMenu implements RiseOptionalModules.Menu {
     private void buildCombos() {
         header(tr("Action bars", "自定义栏"));
         String[] bars = new String[Controls.actionBarCount()];
-        note(tr("Each touch layout has one base bar and " + (bars.length - 1) + " custom bars. Each bar keeps its own button layout, combos and wheel assignments.",
-                "每套触控布局内有 1 个基础栏和 " + (bars.length - 1) + " 个自定义栏；每栏分别保存按键位置、组合键和轮盘映射。"));
+        note(tr("Each touch layout has one base bar and " + (bars.length - 1) + " custom bars. Each bar keeps its own button layout and combos.",
+                "每套触控布局内有 1 个基础栏和 " + (bars.length - 1) + " 个自定义栏；每栏分别保存按键位置和组合键。"));
         for (int i = 0; i < bars.length; i++) {
             String fallback = i == 0 ? tr("Base bar", "基础栏") : tr("Custom bar " + i, "自定义栏 " + i);
             bars[i] = RiseOptionalModules.ACTION_BARS.actionBarLabel(cfg, i, fallback);
@@ -1393,11 +1393,8 @@ final class SettingsMenu implements RiseOptionalModules.Menu {
         RiseOptionalModules.ACTION_BARS.actionBarSettings(this);
 
         header(tr("Combos", "组合键"));
-        if (cfg.optional().standaloneCombosVisible()) note(tr("A combo presses several buttons at once: with its button on the screen, or with one (or two) of the controller's. "
-                + "The layout editor's Add and Copy as a new button make combos too, so every added button can be fired "
-                + "from a controller.", "组合键可同时按下多个按键，用触屏或手柄上的一至两个按键触发。布局编辑器中添加或复制的按键也可在此绑定。"));
-        else note(tr("Independent combo buttons are off. Enable them below, or use wheel branches when enabled under Touch controls → Action wheels. Controller and keyboard bindings still work.",
-                "独立组合键按键已关闭，可在下方开启；轮盘入口开启时也可通过分支触发，在「触控 → 动作轮盘」中设置映射。实体手柄和键盘绑定继续生效。"));
+        note(tr("Choose the buttons and save to show a combo on screen. Move or hide it in Edit layout. You can also bind a controller button.",
+                "选好按键并保存，组合键就会自动显示。可在「编辑布局」中移动或隐藏，也可绑定实体手柄。"));
         for (int i = 0; i < Controls.COMBOS; i++) {
             final int k = i;
             String value = cfg.combo[k] == 0 ? tr("None", "无")
@@ -1813,21 +1810,23 @@ final class SettingsMenu implements RiseOptionalModules.Menu {
                     editCombo(c.comboIndex());
                 });
                 box.addView(r);
-            } else if (cfg.optional().standaloneCombosVisible()) {
+            } else {
                 LinearLayout r = rowView(tr("Copy as a new button", "复制为新按键"), text("›", 16, GOLD, false),
                         tr("Adds another ", "添加一个新的 ") + Controls.label(c) + tr(" button (a combo of it alone: Settings → Combos, where a "
                                 + "controller button can fire it too).", "按键，可在「设置 → 组合键」中为其绑定实体按键。"));
                 r.setOnClickListener(v -> {
                     int j = cfg.freeCombo();
-                    if (j < 0) return;
+                    if (j < 0) {
+                        Toast.makeText(activity, tr("No free button slot. Check Settings → Combos.",
+                                "没有可用的独立按键槽，请检查「设置 → 组合键」。"), Toast.LENGTH_SHORT).show();
+                        return;
+                    }
                     Controls.Ctl copy = Controls.Ctl.values()[Controls.Ctl.COMBO1.ordinal() + j];
-                    cfg.combo[j] = cfg.buttons(c);
-                    cfg.comboPad[j] = 0;
+                    cfg.setCombo(j, cfg.buttons(c), 0);
                     float[] p = cfg.place[copy.ordinal()];
                     p[0] = Math.min(0.95f, cfg.place[k][0] + 0.06f);
                     p[1] = cfg.place[k][1];
                     p[2] = cfg.place[k][2];
-                    cfg.shown[copy.ordinal()] = true;
                     cfg.shape[copy.ordinal()] = cfg.shape[k];
                     cfg.icon[copy.ordinal()] = cfg.icon[k];
                     cfg.hold[copy.ordinal()] = cfg.hold[k];
@@ -1906,7 +1905,7 @@ final class SettingsMenu implements RiseOptionalModules.Menu {
         TextView nameValue = text(cfg.label[controlIndex] == null ? tr("Default", "默认") : cfg.label[controlIndex], 16, GOLD, false);
         Runnable showName = () -> nameValue.setText(cfg.label[controlIndex] == null ? tr("Default", "默认") : cfg.label[controlIndex]);
         LinearLayout nameRow = rowView(tr("Name", "名称"), nameValue,
-                tr("Give this combo its own name for menus and wheel bindings.", "自定义组合键名称，用于菜单和轮盘绑定。"));
+                tr("Give this combo its own name.", "自定义组合键名称。"));
         nameRow.setOnClickListener(v -> new TextPrompt(activity, chinese).show(
                 tr("Combo name", "组合键名称"), tr("Empty restores the default name", "留空恢复默认名称"),
                 cfg.label[controlIndex] == null ? "" : cfg.label[controlIndex], "", 0, 24, false, false, value -> {
@@ -1950,13 +1949,12 @@ final class SettingsMenu implements RiseOptionalModules.Menu {
         LinearLayout appearanceRow = rowView(tr("Button appearance and icon", "按键外观和图标"), text("›", 16, GOLD, false),
                 tr("Choose a custom picture for this combo button.", "为这个组合键选择自定义图片。"));
         appearanceRow.setOnClickListener(v -> {
-            cfg.combo[k] = mask[0];
-            cfg.comboPad[k] = mask[0] == 0 ? 0 : padMask[0];
+            cfg.setCombo(k, mask[0], padMask[0]);
             changed();
             d.dismiss();
             editControl(Controls.Ctl.values()[controlIndex]);
         });
-        if (cfg.optional().standaloneCombosVisible()) box.addView(appearanceRow);
+        box.addView(appearanceRow);
 
         // the controller button that fires it: one of Controls.PAD_TRIGGERS, picked from a drop-down
         final TextView padValue = text("", 16, GOLD, false);
@@ -1982,16 +1980,14 @@ final class SettingsMenu implements RiseOptionalModules.Menu {
         buttons.setPadding(0, dp(10), 0, 0);
         TextView clear = button(tr("Clear", "清除"), false);
         clear.setOnClickListener(v -> {
-            cfg.combo[k] = 0;
-            cfg.comboPad[k] = 0;
+            cfg.setCombo(k, 0, 0);
             d.dismiss();
             changed();
             build();
         });
         TextView ok = button(tr("Save", "保存"), true);
         ok.setOnClickListener(v -> {
-            cfg.combo[k] = mask[0];
-            cfg.comboPad[k] = mask[0] == 0 ? 0 : padMask[0];
+            cfg.setCombo(k, mask[0], padMask[0]);
             d.dismiss();
             changed();
             build();

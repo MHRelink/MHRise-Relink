@@ -554,7 +554,7 @@ const CpuMasks& cpu_masks() {
         CPU_ZERO(&m.mid);
         const long n = std::min<long>(sysconf(_SC_NPROCESSORS_CONF), 64);
         std::vector<unsigned long> freq(n > 0 ? n : 0, 0);
-        unsigned long lowest = ~0ul;
+        unsigned long lowest = ~0ul, top = 0;
         for (int cpu = 0; cpu < n; cpu++) {
             CPU_SET(cpu, &m.all);
             char path[80];
@@ -564,21 +564,25 @@ const CpuMasks& cpu_masks() {
                 fclose(f);
             }
             if (freq[cpu] && freq[cpu] < lowest) lowest = freq[cpu];
+            top = std::max(top, freq[cpu]);
         }
         for (int cpu = 0; cpu < n; cpu++)
             if (freq[cpu] && freq[cpu] > lowest) CPU_SET(cpu, &m.big);
+        // En un 2+6, incluir los seis solo si conocemos las ocho frecuencias y alcanzan el nivel medio.
+        const unsigned long mid_min = top - top / 4;  // 3/4, redondeando hacia arriba
+        if (n == 8 && lowest >= mid_min && std::count(freq.begin(), freq.end(), top) == 2 &&
+            std::count(freq.begin(), freq.end(), lowest) == 6)
+            m.big = m.all;
         // Con menos de 3 rápidos (los 2+6 de muchos MediaTek: Helio G99, Dimensity 700…) los tres hilos críticos y lo que
         // heredan se pisaban en dos núcleos: mejor que el planificador los reparta.
         m.usable = CPU_COUNT(&m.big) >= 3;
         // Tres niveles, como Peanuts Native: el hilo más cargado solo en el núcleo (o núcleos) de la frecuencia máxima y los
         // demás críticos en los medios (a 3/4 de ella o más), sin los pequeños. Un SD 7+ Gen 2 (1 X2 + 3 A710 + 4 A510):
         // prime cpu7, mid cpu4-6. Sin nivel superior distinto del medio, o con menos de 2 medios, se queda en big.
-        unsigned long top = 0;
-        for (int cpu = 0; cpu < n; cpu++) top = std::max(top, freq[cpu]);
         for (int cpu = 0; cpu < n; cpu++) {
             if (!freq[cpu] || !CPU_ISSET(cpu, &m.big)) continue;
             if (freq[cpu] == top) CPU_SET(cpu, &m.prime);
-            else if (freq[cpu] * 4 >= top * 3) CPU_SET(cpu, &m.mid);
+            else if (freq[cpu] >= mid_min) CPU_SET(cpu, &m.mid);
         }
         m.tiered = m.usable && CPU_COUNT(&m.prime) >= 1 && CPU_COUNT(&m.mid) >= 2;
         if (m.tiered)
@@ -741,7 +745,7 @@ void release_inherited_masks(const CpuMasks& m) {
             continue;
         cpu_set_t now;
         CPU_ZERO(&now);
-        if (sched_getaffinity(tid, sizeof now, &now) == 0 &&
+        if (sched_getaffinity(tid, sizeof now, &now) == 0 && !CPU_EQUAL(&now, &m.all) &&
             (CPU_EQUAL(&now, &m.big) || (m.tiered && (CPU_EQUAL(&now, &m.prime) || CPU_EQUAL(&now, &m.mid)))))
             sched_setaffinity(tid, sizeof m.all, &m.all);
     }
@@ -1481,6 +1485,7 @@ void pin_background_thread() {
     for (int cpu = 0; cpu < 64; cpu++)
         if (CPU_ISSET(cpu, &m.all) && !CPU_ISSET(cpu, &m.big)) CPU_SET(cpu, &little);
     if (CPU_COUNT(&little) > 0) sched_setaffinity(0, sizeof little, &little);
+    else release_inherited_affinity();  // 2+6 sin pequeños: no heredar los dos núcleos de NvnSubmit.
 }
 
 std::vector<pid_t> critical_threads() {

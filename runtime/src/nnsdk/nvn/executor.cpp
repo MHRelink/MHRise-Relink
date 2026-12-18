@@ -253,7 +253,7 @@ struct VariantIndex<T, std::variant<Ts...>> {
 };
 template <typename T>
 constexpr size_t kCommandIndex = VariantIndex<T, Command>::value;
-static_assert(kCommandIndex<cmd::SetRenderTargets> == 0 && kCommandIndex<cmd::PatchSize> == std::variant_size_v<Command> - 1);
+static_assert(kCommandIndex<cmd::TargetIndex> == 0 && kCommandIndex<cmd::PatchSize> == std::variant_size_v<Command> - 1);
 
 // Mismos targets con las mismas vistas (lo que hay más allá de count no cuenta).
 bool same_targets(const cmd::SetRenderTargets& a, const cmd::SetRenderTargets& b) {
@@ -840,19 +840,18 @@ public:
         uint64_t hash = 0, checked = 0;
         uint32_t changes = 0, min_index = 0, max_index = 0;  // índices: el menor y el mayor (sin el de reinicio)
         bool dynamic = false;
-        // <datos>/watch_vertices: revisiones seguidas sin cambios; pasadas kWatchAfter (y de más de kWatchMin), sus
+        // <datos>/watch_vertices: revisiones seguidas sin cambios; pasadas watch_after (y de más de kWatchMin), sus
         // páginas se vigilan (nnsdk/watch.h) y la revisión de cada envío es mirar si alguna se escribió, sin huella.
         uint8_t stable = 0;
         bool watched = false;
         std::vector<uint64_t> watch_keys;
     };
-    // Vigilancia (en vivo, con watch_vertices; apagada por defecto): las mallas estáticas se revisaban con su huella en
+    // Vigilancia (en vivo, con watch_vertices o automáticamente a 60 fps): las mallas estáticas se revisaban con su huella en
     // cada frame (los streams enteros de los multi-draw: ~750 rangos y 4 MB muestreados por frame en Kamura); vigiladas,
     // la revisión es recorrer sus claves de página. Solo lo grande (lo pequeño se mira entero y barato) y lo que ya se vio
-    // igual dos veces (lo dinámico nunca llega: cada escritura de la CPU sería un SIGSEGV y un mprotect).
+    // igual 30 veces (2 con watch_vertices; lo dinámico nunca llega: cada escritura de la CPU sería un SIGSEGV y un mprotect).
     static constexpr size_t kWatchMin = 16 * 1024;
-    static constexpr uint8_t kWatchAfter = 2;
-    bool watch = false;
+    uint8_t watch_after = 0;
     // RAM: el Adreno no tiene memoria propia. Tiene que caber lo que se dibuja en un frame: con 128 MB, en la
     // fábrica se vaciaba decenas de veces por frame (todo se volvía a copiar: 1 fps).
     static constexpr VkDeviceSize kArenaLimit = 384ull << 20;  // sin generaciones
@@ -889,7 +888,7 @@ public:
             return &e;
         }
 #endif
-        if (e.buffer && e.watched && watch) {  // vigilada: sin páginas escritas desde la última revisión, sigue igual
+        if (e.buffer && e.watched && watch_after) {  // vigilada: sin páginas escritas desde la última revisión, sigue igual
             watch_runs_.clear();
             nnsdk::watch::collect(address, size, e.watch_keys, &watch_runs_);
             if (watch_runs_.empty()) {
@@ -897,7 +896,7 @@ public:
                 if (prof) prof->watched++;
                 return &e;
             }
-        } else if (e.buffer && !e.watched && watch && e.stable >= kWatchAfter && size > kWatchMin &&
+        } else if (e.buffer && !e.watched && watch_after && e.stable >= watch_after && size > kWatchMin &&
                    nnsdk::watch::watchable(address, size)) {
             // Se empieza a vigilar ANTES de la huella de abajo: lo que la CPU escriba desde aquí salta, y lo de antes lo ve
             // la huella. (Al revés, una escritura entre la huella y el primer collect no se vería nunca.)
@@ -1008,20 +1007,26 @@ public:
     }
     // Menor y mayor índice (sin el de reinicio de primitiva); sin ninguno, lo > hi.
     static void index_range(const uint8_t* p, size_t size, int type, uint32_t* lo, uint32_t* hi) {
-        uint32_t a = ~0u, b = 0;
         if (type == 0) {
+            uint32_t a = ~0u, b = 0;
             for (size_t k = 0; k < size; k++) a = std::min<uint32_t>(a, p[k]), b = std::max<uint32_t>(b, p[k]);
-        } else if (type == 1) {
-            const auto* q = reinterpret_cast<const uint16_t*>(p);
-            for (size_t k = 0; k < size / 2; k++)
-                if (q[k] != 0xFFFF) a = std::min<uint32_t>(a, q[k]), b = std::max<uint32_t>(b, q[k]);
-        } else {
-            const auto* q = reinterpret_cast<const uint32_t*>(p);
-            for (size_t k = 0; k < size / 4; k++)
-                if (q[k] != 0xFFFFFFFF) a = std::min(a, q[k]), b = std::max(b, q[k]);
+            *lo = a;
+            *hi = b;
+            return;
         }
-        *lo = a;
-        *hi = b;
+        // El reinicio no baja el mínimo; llevarlo a cero para el máximo permite vectorizar ambas reducciones.
+        auto scan = [&]<class T>(const T* q) {
+            constexpr T restart = static_cast<T>(-1);
+            T a = restart, b = 0;
+            for (size_t k = 0; k < size / sizeof(T); ++k) {
+                a = std::min(a, q[k]);
+                b = std::max<T>(b, q[k] == restart ? 0 : q[k]);
+            }
+            *lo = a == restart ? ~0u : a;
+            *hi = b;
+        };
+        if (type == 1) scan(reinterpret_cast<const uint16_t*>(p));
+        else scan(reinterpret_cast<const uint32_t*>(p));
     }
 
 private:
@@ -1849,10 +1854,10 @@ private:
     // la que solo tiene detrás el final de un pase (cortes por barreras de NVN, dispatch tras un pase). Apagadas por
     // defecto; el perfil cuenta las que se saltarían aunque no se salten.
     bool gpu_work_ = true, work_after_pass_ = true;
-    bool dispatch_output_ready_ = false;
+    bool dispatch_output_ready_ = false, followup_compute_ = false;
     void note_gpu_work() {
         gpu_work_ = work_after_pass_ = true;
-        dispatch_output_ready_ = false;
+        dispatch_output_ready_ = followup_compute_ = false;
     }
     bool skip_redundant_barriers_ = false, pass_end_is_barrier_ = false;  // interruptores (read_flags)
     uint64_t prof_full_barriers_ = 0, prof_barriers_redundant_ = 0, prof_barriers_after_pass_ = 0, prof_barriers_skipped_ = 0;
@@ -1984,7 +1989,7 @@ private:
     const std::vector<HandleRun>* handle_runs(uintptr_t address, uint32_t count, const Resource& r, uint64_t* words_hash = nullptr);
     std::map<std::vector<uint64_t>, VkDescriptorSetLayout> bindless_layouts_;  // (binding, count, etapa) de cada array
     bool bindless_ = true;        // <datos>/no_bindless: los handles de los uniform buffers con la de reserva, como antes
-    bool sampler_compare_af_ = false, sampler_game_af_ = false;
+    bool sampler_compare_af_ = false, sampler_game_af_ = false, sampler_no_af_ = false;
     bool fixed_samplers_ = true;  // <datos>/no_fixed_sampler: el sampler de la ranura aunque el shader ORee uno fijo
     bool image_base_120_ = true;  // <datos>/image_base_128: las imágenes de gráficos desde c2[0x128], como antes
     VkSampler default_sampler_ = VK_NULL_HANDLE;
@@ -2026,6 +2031,7 @@ private:
         }
         void clear() { epoch_++; }
         uint64_t epoch() const { return epoch_; }
+        uint64_t invalidations() const { return invalidations_; }
         // La CPU (el ejecutor, por un comando) reescribió [address, address + size): las copias que lo tocan, fuera.
         void invalidate(uint64_t address, uint64_t size) {
 #if defined(NVN_HAS_CPU_WORK)
@@ -2158,13 +2164,13 @@ private:
         uint8_t* slot_data = nullptr;
         bool cpu_reads = false;  // destination of a GPU copy the game reads back on the CPU (copy_from_overlay)
         bool merged = false;  // hecho por merge_overlays (une rangos: que la CPU lo tire es lo que la unión puede empeorar)
-        // <datos>/watch_overlays: sus páginas vigiladas (nnsdk/watch.h); overlay_unchanged mira si alguna se escribió
-        // antes de pasar a la huella.
+        // Stable, direct-heap overlays can reuse page versions just like static vertices.
+        uint8_t stable = 0;
         bool watched = false;
         std::vector<uint64_t> watch_keys;
         uint64_t revision = 0;
     };
-    // Vigilancia de overlays (en vivo, con watch_overlays; apagada por defecto): cada overlay que se usa en un frame se
+    // Vigilancia de overlays (con watch_overlays o automática en rangos estables a 60 fps): cada overlay que se usa en un frame se
     // revisaba con la huella de su rango entero (los que escriben los compute miden megas). Vigilado, sin páginas escritas
     // por la CPU desde la última revisión, sigue igual sin huella; con alguna, la huella decide como antes. Solo los de más
     // de kOverlayWatchMin (los pequeños comparten página con lo que la CPU escribe en cada frame: saltaría cada vez).
@@ -4083,10 +4089,14 @@ void Executor::read_flags() {
     bindless_ = !NVN_FLAG("no_bindless");
     sampler_compare_af_ = NVN_FLAG("af_compare");
     sampler_game_af_ = NVN_FLAG("game_af");
+    sampler_no_af_ = NVN_FLAG("no_af");
     fixed_samplers_ = !NVN_FLAG("no_fixed_sampler");
     image_base_120_ = !NVN_FLAG("image_base_128");
     cache_sets_ = !NVN_FLAG("no_set_cache");
+    buffer_cache_.watch_after = NVN_FLAG("watch_vertices") ? 2 : 0;
 #if defined(NVN_HAS_CPU_WORK)
+    cpu_.watch_static = frame_period_ns() <= 16'666'667 && getpagesize() == 4096;
+    if (cpu_.watch_static && !buffer_cache_.watch_after) buffer_cache_.watch_after = cpu_work::kStableChecks;
     templates_ = !NVN_FLAG("no_templates");
     cpu_.pso = !NVN_FLAG("no_pso_stamp");
     cpu_.compute_skip = !NVN_FLAG("no_compute_skip");
@@ -4101,7 +4111,6 @@ void Executor::read_flags() {
 #endif
     skip_set1_ = !NVN_FLAG("no_skip_set1");
     memo_layout_ = !NVN_FLAG("no_layout_memo");
-    buffer_cache_.watch = NVN_FLAG("watch_vertices");
     buffer_cache_.front = !NVN_FLAG("no_vertex_front");
     watch_overlays_ = NVN_FLAG("watch_overlays");
     memo_pipeline_ = !NVN_FLAG("no_pipeline_memo");
@@ -4125,29 +4134,37 @@ void Executor::read_flags() {
 
 void Executor::apply(const Command& c) {
     if (!recording_) begin(); // a CPU visibility fence may have submitted the preceding commands
-    const bool after_dispatch = std::exchange(dispatch_output_ready_, false);  // only the very next command can reuse it
     cur_command_ = &c;
     if (frame_ == trace_frame_) trace_counts_[c.index()]++;
     std::visit(
         [&](const auto& v) {
             using T = std::decay_t<decltype(v)>;
+            // These bindings only update CPU state. Every other command consumes the single-use dispatch dependency.
+            constexpr bool binding = std::is_same_v<T, cmd::BindProgram> || std::is_same_v<T, cmd::SetPools> ||
+                                     std::is_same_v<T, cmd::BindUniformBuffers> || std::is_same_v<T, cmd::BindStorageBuffer> ||
+                                     std::is_same_v<T, cmd::BindTexture> || std::is_same_v<T, cmd::BindSampler> ||
+                                     std::is_same_v<T, cmd::BindImage> || std::is_same_v<T, cmd::BindVertexBuffers> ||
+                                     std::is_same_v<T, cmd::BindVertexAttribs> || std::is_same_v<T, cmd::BindVertexStreams>;
+            const bool after_dispatch = !binding && std::exchange(dispatch_output_ready_, false);
+            if constexpr (!binding && !std::is_same_v<T, cmd::Dispatch>) followup_compute_ = false;
 #if defined(NVN_HAS_CPU_WORK)
             cpu_.command<T>();
 #endif
-            if constexpr (std::is_same_v<T, cmd::SetRenderTargets>) {
+            if constexpr (std::is_same_v<T, cmd::TargetIndex>) {
+                const auto& targets = (*run_lists_)[cur_list_]->targets[v.slot];
                 // Los mismos targets con las mismas vistas: el pase abierto sigue (NieR vuelve a enlazar los suyos).
-                const bool same = opt_.rt_igual && same_targets(v, st_.rt);
+                const bool same = opt_.rt_igual && same_targets(targets, st_.rt);
                 if (same && in_render_pass_ && !targets_changed_) prof_rt_kept_++;
                 // merged_passes: otros targets cuyos adjuntos están todos en el pase abierto: sigue, con las máscaras de los
                 // que no son suyos a cero.
-                bool within = !same && merge_passes_ && in_render_pass_ && !targets_changed_ && targets_within(v, cur_pass_rt_);
+                bool within = !same && merge_passes_ && in_render_pass_ && !targets_changed_ && targets_within(targets, cur_pass_rt_);
                 if (within) {
-                    const auto extent = target_extent(v);
+                    const auto extent = target_extent(targets);
                     within = extent.width == rp_extent_.width && extent.height == rp_extent_.height;
                 }
-                st_.rt = v;
+                st_.rt = targets;
                 if (within) {
-                    rp_keep_masks_ = keep_masks_for(v);
+                    rp_keep_masks_ = keep_masks_for(targets);
                     prof_rt_merged_++;
                 } else if (!same) {
                     targets_changed_ = true;
@@ -4267,6 +4284,7 @@ void Executor::apply(const Command& c) {
             } else if constexpr (std::is_same_v<T, cmd::Dispatch>) {
                 const auto t0 = prof_now();
                 dispatch(v);
+                followup_compute_ = false;  // A skipped dispatch consumes the opportunity too.
                 if (prof_timing_)
                     prof_dispatch_us_ += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
             } else if constexpr (std::is_same_v<T, cmd::BlendColor>) {
@@ -5418,6 +5436,10 @@ static bool remap_matches_image(const Texture& t, const std::vector<Texture::Map
 bool Executor::cpu_texture_changed(Texture& t) {
     if (prof_timing_) fine_.tex_checks++;
     if (!t.uploaded) return true;
+#if defined(NVN_HAS_CPU_WORK)
+    const bool compressed = t.layout.block_w > 1 || t.layout.block_h > 1;
+    if (compressed && (!cpu_.watch_static || !t.unchanged_checks || t.gpu_levels)) t.watched = false;
+#endif
     const bool watched = t.watched && watch_textures_;
     if (watched && t.watch_submit != submit_index_ && collect_texture_writes(t)) return true;
     if (watched && frame_ < t.next_full_check) return false;
@@ -5432,6 +5454,28 @@ bool Executor::cpu_texture_changed(Texture& t) {
     t.checked_frame = frame_;
     if (frame_ <= t.full_check_until || frame_ >= t.next_full_check) {
         t.next_full_check = frame_ + 120;
+#if defined(NVN_HAS_CPU_WORK)
+        // Reuse the staggered audit: protect before reading, so a concurrent write still invalidates the next submit.
+        if (cpu_.watch_static && compressed && watch_textures_ && !t.watched && !t.no_watch && !t.gpu_levels &&
+            t.unchanged_checks >= cpu_work::kStableChecks && frame_ > t.full_check_until) {
+            const auto address = reinterpret_cast<uintptr_t>(t.storage);
+            const size_t size = t.layout.total_size();
+            // Only sparse textures cache per-level backing. A virtual range can also contain unwatchable zero pages.
+            bool backed = std::all_of(t.mapped_levels.begin(), t.mapped_levels.end(), [](const auto& m) { return m.backed; });
+            if (t.virtual_storage && t.mapped_levels.empty()) {
+                const auto* pool = g_memory_pools.get(t.desc.pool);
+                backed = pool && pool->reserved && pool->storage && t.desc.offset >= 0 &&
+                         pool->covers(size_t(t.desc.offset), size) && pool->storage + t.desc.offset == t.storage;
+            }
+            if (backed && size > 64 * 1024 && size <= kStagingChunk && nnsdk::watch::watchable(address, size)) {
+                t.watch_keys.clear();
+                nnsdk::watch::collect(address, size, t.watch_keys, nullptr);
+                t.watch_submit = submit_index_;
+                t.watched = true;
+                ++prof_watched_textures_;
+            }
+        }
+#endif
         const uint32_t levels = upload_levels(t);
         for (uint32_t layer = 0; layer < upload_layers(t); ++layer) {
             for (uint32_t level = 0; level < levels; ++level) {
@@ -5524,18 +5568,16 @@ VkSampler Executor::sampler(Sampler* s) {
     // Comparación (las sombras: el 268 de los mapas de sombra de MH Rise, LINEAR_MIPMAP_NEAREST con 1x): sin el 4x mínimo
     // de abajo, con el anisotrópico que pida el juego, como Eden (TSCEntry::MaxAnisotropy: 1x si depth_compare_enabled y
     // el juego no pide más). Cómo filtra el Adreno una comparación con anisotrópico es cosa del driver: sospechoso de las
-    // sombras de árboles a cuadros de las Ruinas (sin probar aún en la Flip). <datos>/af_compare en vivo: el de
-    // antes, en su propio VkSampler (vk_af).
+    // sombras de árboles a cuadros de las Ruinas (sin probar aún en la Flip). <datos>/af_compare: el de antes.
     const bool legacy_af = d.compare_mode != 0 && sampler_compare_af_;
-    // <datos>/game_af (en vivo, para medir): sin el 4x mínimo de abajo, solo el anisotrópico que pide el juego, en el
-    // otro VkSampler (vk_af, que en los que no son de comparación no se usaba). Cuesta GPU en los pases con muchas texturas
-    // (el de la escena a 960x540); la nitidez del suelo en ángulo baja a la de la consola.
-    const bool game_af = d.compare_mode == 0 && sampler_game_af_;
+    const bool raise_af = !sampler_no_af_ && (d.min_filter == 3 || d.min_filter == 5) && d.max_anisotropy < 4.0f &&
+                          (d.compare_mode ? legacy_af : !sampler_game_af_);
+    const float af = sampler_no_af_ ? 1.0f : raise_af ? 4.0f : d.max_anisotropy;
     // Sombras apagadas (<datos>/no_shadows, en vivo; el menú de opciones): la comparación siempre pasa, así que toda
     // lectura de un mapa de sombras da "iluminado" se haya dibujado o no (los draws de las cascadas se saltan en draw()).
     // En su propio VkSampler, para poder volver al momento.
     const bool lit = d.compare_mode != 0 && NVN_FLAG("no_shadows");
-    VkSampler& out = lit ? s->vk_lit : legacy_af || game_af ? s->vk_af : s->vk;
+    VkSampler& out = s->vk[lit][raise_af ? 2 : af > 1.0f ? 1 : 0];
     if (out) return out;
     auto wrap = [](int w) {
         switch (w) {
@@ -5554,16 +5596,9 @@ VkSampler Executor::sampler(Sampler* s) {
     si.addressModeU = wrap(d.wrap[0]);
     si.addressModeV = wrap(d.wrap[1]);
     si.addressModeW = wrap(d.wrap[2]);
-    // Anisotrópico: el que pide el juego (antes se ignoraba y el suelo y las paredes se emborronaban en ángulo), y como
-    // mínimo 4x en las texturas con mipmaps y filtro lineal. no_af al crear el sampler: como antes.
-    {
-        const bool mip_linear = si.minFilter == VK_FILTER_LINEAR && d.min_filter >= 2;
-        float af = d.max_anisotropy;
-        if (mip_linear && !game_af && (!d.compare_mode || legacy_af)) af = std::max(af, 4.0f);
-        af = std::min(af, vk()->props.limits.maxSamplerAnisotropy);
-        si.anisotropyEnable = af > 1.0f && !NVN_FLAG("no_af") ? VK_TRUE : VK_FALSE;
-        si.maxAnisotropy = si.anisotropyEnable ? af : 1.0f;
-    }
+    const float limited_af = std::min(af, vk()->props.limits.maxSamplerAnisotropy);
+    si.anisotropyEnable = limited_af > 1.0f;
+    si.maxAnisotropy = si.anisotropyEnable ? limited_af : 1.0f;
     si.compareEnable = d.compare_mode != 0;
     si.compareOp = lit ? VK_COMPARE_OP_ALWAYS : vk_compare_op(d.compare_func);
     const auto lod = sampler_compat::lod(d.min_filter >= 2, d.lod_min, d.lod_max, d.lod_bias,
@@ -5720,8 +5755,8 @@ const Executor::PassScan& Executor::scan_pass(const cmd::SetRenderTargets& pass)
         const Command& c = cmds[k];
         bool stop = false;
         switch (c.index()) {
-            case kCommandIndex<cmd::SetRenderTargets>: {
-                const cmd::SetRenderTargets& v = *std::get_if<cmd::SetRenderTargets>(&c);
+            case kCommandIndex<cmd::TargetIndex>: {
+                const auto& v = lists[l]->targets[std::get<cmd::TargetIndex>(c).slot];
                 if (same_targets(v, cur)) break;
                 if (merge_passes_ && targets_within(v, s.pass)) {  // sigue en el mismo pase (ver apply)
                     cur = v;
@@ -5859,8 +5894,8 @@ bool Executor::merge_targets(cmd::SetRenderTargets* u) {
         n++;
         const size_t i = c.index();
         if (i == kCommandIndex<cmd::Dispatch> || i == kCommandIndex<cmd::CopyTexture> || i == kCommandIndex<cmd::ClearTexture>) break;
-        if (i != kCommandIndex<cmd::SetRenderTargets>) continue;
-        const cmd::SetRenderTargets& v = *std::get_if<cmd::SetRenderTargets>(&c);
+        if (i != kCommandIndex<cmd::TargetIndex>) continue;
+        const auto& v = lists[l]->targets[std::get<cmd::TargetIndex>(c).slot];
         if (same_targets(v, cur)) continue;
         if (!targets_fit(v, *u)) break;
         bool ok = true, adds = false;
@@ -6169,7 +6204,6 @@ void Executor::end_render_pass() {
 void Executor::full_barrier(bool fragments_only) {
     storage_since_barrier_ = false;
     // Perfil y tight_barriers (ver gpu_work_): sin nada grabado desde la última, o (_pase) desde el final de un pase.
-    prof_full_barriers_++;
     const bool redundant = !gpu_work_, after_pass = gpu_work_ && !work_after_pass_;
     prof_barriers_redundant_ += redundant;
     prof_barriers_after_pass_ += after_pass;
@@ -6197,6 +6231,7 @@ void Executor::full_barrier(bool fragments_only) {
         return;
     }
     gpu_work_ = work_after_pass_ = false;
+    ++prof_full_barriers_;
     vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &b, 0,
                          nullptr, 0, nullptr);
 }
@@ -6225,10 +6260,11 @@ void Executor::nvn_barrier(int bits, bool after_dispatch) {
         }
     }
     // The preceding ALL -> ALL covers older work; the dispatch's mandatory output barrier covers its writes.
-    // Do not mark this as a new ALL -> ALL: the next dispatch must prove its own input dependency.
+    // This is not a new ALL -> ALL. Only the immediately following compute can reuse this pair.
     if (after_dispatch && skip_unordered_barriers_ && !in_render_pass_ && !pending_barrier_) {
         targets_changed_ = true;
         storage_since_barrier_ = false;
+        followup_compute_ = true;
         ++prof_dispatch_tails_reused_;
         return;
     }
@@ -8958,14 +8994,23 @@ void Executor::draw(const cmd::Draw& in) {
 
     // A stream is shared by all its attributes. Its last fetch ends at the last
     // attribute's end, which may be on either side of the stride boundary.
-    uint32_t extent[kMaxVertexBuffers]{};
-    for (uint32_t used = vertex_inputs; used;) {
-        const auto k = take_location(used);
-        const auto a = k < st_.attribs.size() ? st_.attribs[k] : VertexAttribState{};
-        if (a.stream >= kMaxVertexBuffers) continue;
-        const FormatInfo* f = format_info(a.format);
-        const uint32_t bytes = f && f->vk != VK_FORMAT_UNDEFINED ? f->bytes : 16;
-        extent[a.stream] = std::max(extent[a.stream], a.offset + bytes);
+#if defined(NVN_HAS_CPU_WORK)
+    auto& extent = cpu_.vertex_extent;
+    if (cpu_.extent_inputs != vertex_inputs) {
+        cpu_.extent_inputs = vertex_inputs;
+#else
+    std::array<uint32_t, kMaxVertexBuffers> extent;
+    {
+#endif
+        extent.fill(0);
+        for (uint32_t used = vertex_inputs; used;) {
+            const auto k = take_location(used);
+            const auto a = k < st_.attribs.size() ? st_.attribs[k] : VertexAttribState{};
+            if (a.stream >= kMaxVertexBuffers) continue;
+            const FormatInfo* f = format_info(a.format);
+            const uint32_t bytes = f && f->vk != VK_FORMAT_UNDEFINED ? f->bytes : 16;
+            extent[a.stream] = std::max(extent[a.stream], a.offset + bytes);
+        }
     }
     struct VertexSource {
         VkBuffer buffer{};
@@ -9121,14 +9166,21 @@ void Executor::draw(const cmd::Draw& in) {
     auto prof_sub = prof_now();
     // Dynamic offsets are draw state. The buffer handles, ranges, views and
     // samplers in contents identify the reusable set independently of them.
+#if defined(NVN_HAS_CPU_WORK)
+    auto& memo = cpu_.memo;
+    auto& buffers = memo.buffers;
+    auto& dynamic_offsets = memo.offsets;
+    auto& contents = memo.contents;
+#else
     static std::vector<VkDescriptorBufferInfo> buffers;
-    static std::vector<VkDescriptorImageInfo> images;
     static std::vector<uint32_t> dynamic_offsets;
     static std::vector<uint64_t> contents;  // lo que define el set: buffers y tamaños, vistas y samplers
     buffers.clear();
-    images.clear();
     dynamic_offsets.clear();
     contents.clear();
+#endif
+    static std::vector<VkDescriptorImageInfo> images;
+    images.clear();
     const bool dynamic = l.dynamic;
     auto push_buffer = [&](VkBuffer buffer, VkDeviceSize offset, VkDeviceSize size) {
         if (dynamic) {
@@ -9167,7 +9219,6 @@ void Executor::draw(const cmd::Draw& in) {
     };
 #if defined(NVN_HAS_CPU_WORK)
     using Read = cpu_work::BufferMemo::Read;
-    auto& memo = cpu_.memo;
     const cpu_work::BufferMemo::Epoch epoch{descriptor_epoch_, copied_.epoch(), cpu_.overlay_epoch};
     bool capture = cpu_.buffer_memo && !l.graphics_buffers.empty() && frame_ != trace_frame_ && !vigilar_nan_ && !loading_armed_;
 #ifdef NVN_HAS_WIDESCREEN_FOV_HUD
@@ -9188,10 +9239,8 @@ void Executor::draw(const cmd::Draw& in) {
     const bool reuse = capture && memo.reads.size() == l.graphics_buffers.size() &&
         memo.matches(epoch, l.pipeline, st_, same_binding,
             [this](uint64_t a, uint64_t n, VkDeviceSize* off) { return checked_mirror(a, n, off); }, copied_);
+    memo.begin_draw(reuse, dynamic);
     if (reuse) {
-        buffers = memo.buffers;
-        dynamic_offsets = memo.offsets;
-        contents = memo.contents;
         for (const auto& read : memo.reads) {
             if (read.address) note_read(read.profile_kind, read.address, read.size);
             if (read.kind == Read::Mirror) {
@@ -9199,9 +9248,6 @@ void Executor::draw(const cmd::Draw& in) {
                 touch_mirror(*checked_mirror(read.address, read.size, &at));
             }
         }
-    } else {
-        memo.valid = false;
-        memo.reads.clear();
     }
     if (!reuse)
 #endif
@@ -9327,9 +9373,7 @@ void Executor::draw(const cmd::Draw& in) {
         memo.layout = l.pipeline;
         memo.epoch = epoch;
         memo.stages = cpu_work::stage_key(st_);
-        memo.buffers = buffers;
-        memo.offsets = dynamic_offsets;
-        memo.contents = contents;
+        memo.checked_writes = copied_.invalidations();
         memo.valid = true;
     }
 #endif
@@ -9426,23 +9470,24 @@ void Executor::draw(const cmd::Draw& in) {
     const auto bind_t0 = prof_now();
     // Con otro layout que el del set 0 anterior, el set 1 enlazado puede quedar invalidado: se vuelve a enlazar.
     if (l.pipeline != bound_set0_layout_) bound_set1_ = VK_NULL_HANDLE;
-    // The set's buffers can stay the same while its dynamic offsets change.
-    if (set != bound_set0_ || l.pipeline != bound_set0_layout_ || dynamic_offsets != bound_set0_offsets_) {
-        vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, l.pipeline, 0, 1, &set,
+    // Set 1 has no dynamic offsets, so a joint bind uses exactly the offsets of set 0.
+    static_assert(nvnshader::kBindlessSet == 1);
+    const bool bind0 = set != bound_set0_ || l.pipeline != bound_set0_layout_ || dynamic_offsets != bound_set0_offsets_;
+    const bool bind1 = bindless && (!skip_set1_ || bindless != bound_set1_ || l.pipeline != bound_set1_layout_);
+    if (bind0) {
+        const VkDescriptorSet sets[] = {set, bindless};
+        vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, l.pipeline, 0, bind1 ? 2 : 1, sets,
                                 static_cast<uint32_t>(dynamic_offsets.size()), dynamic_offsets.data());
         bound_set0_ = set;
         bound_set0_layout_ = l.pipeline;
         bound_set0_offsets_ = dynamic_offsets;
     }
-    if (bindless) {  // tras el set 0: enlazar el 0 con otro layout invalida el 1
-        if (skip_set1_ && bindless == bound_set1_ && l.pipeline == bound_set1_layout_) {
-            if (prof_timing_) fine_.set1_skipped++;
-        } else {
+    if (bind1) {
+        if (!bind0)
             vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, l.pipeline, nvnshader::kBindlessSet, 1, &bindless, 0, nullptr);
-            bound_set1_ = bindless;
-            bound_set1_layout_ = l.pipeline;
-        }
-    }
+        bound_set1_ = bindless;
+        bound_set1_layout_ = l.pipeline;
+    } else if (bindless && prof_timing_) fine_.set1_skipped++;
     if (prof_timing_) fine_.set_bind_ns += ns_since(bind_t0);
     // The draw count check: the count's word, bound from an aligned offset (the rest goes in the push constants)
     uint32_t check_word = 0;
@@ -9543,7 +9588,12 @@ void Executor::draw(const cmd::Draw& in) {
                                      static_cast<VkStencilOp>(ds.stencil_ops[f][1]), static_cast<VkStencilOp>(ds.stencil_ops[f][2]),
                                      static_cast<VkCompareOp>(ds.stencil_ops[f][3]));
     }
-    if (context.vertex_input_dynamic_state) {
+    bool check_inputs = context.vertex_input_dynamic_state;
+#if defined(NVN_HAS_CPU_WORK)
+    check_inputs = check_inputs && (all || cpu_.bound_inputs != vertex_inputs);
+    if (check_inputs) cpu_.bound_inputs = vertex_inputs;
+#endif
+    if (check_inputs) {
         // The vertex layout, as make_graphics_pipeline would bake it: each generic the vertex shader reads at its
         // location, a binding of its own (its own buffer: see the vertices below), offset 0
         VkVertexInputBindingDescription2EXT binds[16];
@@ -9901,14 +9951,20 @@ VkPipeline Executor::compute_pipeline(const ProgramStage& cs, Layout& l) {
 }
 
 bool Executor::overlay_unchanged(uint64_t address, Overlay& o) {
-    if (watch_overlays_ && o.watched) {  // vigilado: sin páginas escritas por la CPU desde la última revisión, sigue igual
+    bool watch = watch_overlays_;
+#if defined(NVN_HAS_CPU_WORK)
+    const bool candidate = !watch && cpu_.watch_static && !o.cpu_reads && o.size > kOverlayWatchMin;
+    if (candidate && o.stable >= cpu_work::kStableChecks) watch = nnsdk::watch::watchable_heap(address, o.size);
+#endif
+    if (watch && o.watched) {  // vigilado: sin páginas escritas por la CPU desde la última revisión, sigue igual
         overlay_watch_runs_.clear();
         nnsdk::watch::collect(address, o.size, o.watch_keys, &overlay_watch_runs_);
         if (overlay_watch_runs_.empty()) {
             if (prof_timing_) fine_.ov_watched++;
             return true;
         }
-    } else if (watch_overlays_ && o.size > kOverlayWatchMin && nnsdk::watch::watchable(address, o.size)) {
+        if (!watch_overlays_) o.stable = 0;  // Back off on any write, even to a shared page with identical bytes.
+    } else if (watch && o.size > kOverlayWatchMin && nnsdk::watch::watchable(address, o.size)) {
         // Antes de la huella: lo que la CPU escriba desde aquí salta; lo de antes lo ve la huella de abajo.
         o.watch_keys.clear();
         nnsdk::watch::collect(address, o.size, o.watch_keys, nullptr);
@@ -9916,6 +9972,9 @@ bool Executor::overlay_unchanged(uint64_t address, Overlay& o) {
     }
     const auto prof_t0 = prof_now();
     const bool same = range_hash(reinterpret_cast<const uint8_t*>(address), o.size) == o.cpu_hash;
+#if defined(NVN_HAS_CPU_WORK)
+    if (candidate) cpu_work::note_check(o.stable, !same);
+#endif
     if (prof_timing_) {
         fine_.ov_hashes++;
         fine_.ov_hash_bytes += o.size;
@@ -11860,7 +11919,10 @@ void Executor::dispatch(const cmd::Dispatch& v) {
     }
     // An explicit ALL -> ALL already covers compute, indirect reads and the Adreno fill. A pass end alone does not.
     const bool explicit_input = skip_unordered_barriers_ && !gpu_work_ && !pass_end_is_barrier_;
-    if (explicit_input)
+    // The original ALL -> ALL covers older writes; the previous dispatch's output covers its own.
+    const bool followup = followup_compute_ && skip_unordered_barriers_ && !pass_end_is_barrier_ &&
+                          !crumbs_on_ && prof_frame_ == ~0ull && writebacks.empty() && read_ranges.empty();
+    if (explicit_input || followup)
         ++prof_dispatch_barriers_reused_;
     else
         sync_memory(cmd_, prior_writes, dispatch_access);
@@ -13174,7 +13236,7 @@ void Executor::profile_frame() {
                 snprintf(b, sizeof b, " %s %.1f+%.1f;", top[k].second->c_str(), c.same / double(period), c.fits / double(period));
                 list += b;
             }
-            NVN_LOG("perfil barreras (por frame): %.1f completas, %.1f sin nada grabado desde la anterior, %.1f solo tras cerrar un "
+            NVN_LOG("perfil barreras (por frame): %.1f completas emitidas; solicitudes: %.1f sin nada grabado desde la anterior, %.1f solo tras cerrar un "
                     "pase; %.1f saltadas (tight_barriers%s)\n", prof_full_barriers_ / double(period),
                     prof_barriers_redundant_ / double(period), prof_barriers_after_pass_ / double(period),
                     prof_barriers_skipped_ / double(period), pass_end_is_barrier_ ? " y _pase" : "");
@@ -13781,8 +13843,7 @@ public:
         const uint64_t ticket = ++queued_;
         if (host_sync) sync_signal_at(host_sync, ticket);
         for (const CommandList* list : lists)  // los NVNsync de dentro de las listas: este envío
-            for (const Command& c : list->commands)
-                if (const auto* f = std::get_if<cmd::FenceSync>(&c)) sync_signal_at(f->sync, ticket);
+            for (void* sync : list->fences) sync_signal_at(sync, ticket);
         if (!async()) {
             drain_locked(lock);
             lock.unlock();
@@ -13869,8 +13930,7 @@ private:
         if (!ok) {
             if (host_sync) sync_fail_at(host_sync, ticket);
             for (const auto* list : lists)
-                for (const auto& c : list->commands)
-                    if (const auto* f = std::get_if<cmd::FenceSync>(&c)) sync_fail_at(f->sync, ticket);
+                for (void* sync : list->fences) sync_fail_at(sync, ticket);
         }
         const uint64_t gpu = g_executor.last_submit();
         std::lock_guard lock(m_);

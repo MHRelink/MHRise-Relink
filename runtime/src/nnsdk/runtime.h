@@ -6,6 +6,7 @@
 namespace nnsdk {
 
 const NnsdkHost& host();
+void init_game_clock();
 
 // Cada hilo nuevo del juego avisa al loader (pila alternativa para el crash handler).
 void on_thread_start();

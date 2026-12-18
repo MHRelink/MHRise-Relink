@@ -219,14 +219,8 @@ static_assert(sizeof(SamplerDesc) <= 96);
 
 struct Sampler {
     SamplerDesc desc{};
-    VkSampler vk = VK_NULL_HANDLE;
-    // El otro anisotrópico (ver Executor::sampler), en vivo. En los de comparación (sombras): el de antes, con el mínimo de
-    // 4x forzado (<datos>/af_compare). En los demás: sin ese mínimo, el que pide el juego (<datos>/game_af).
-    // Se retira con vk.
-    VkSampler vk_af = VK_NULL_HANDLE;
-    // Con las sombras apagadas (<datos>/no_shadows, en vivo; Executor::sampler): el de comparación que siempre pasa. Se
-    // retira con vk.
-    VkSampler vk_lit = VK_NULL_HANDLE;
+    // In-flight sets keep their samplers across live changes: [always lit][off, game AF, raised to 4x].
+    VkSampler vk[2][3]{};
 };
 
 struct TexturePoolEntry {
@@ -361,7 +355,6 @@ struct Window {
     // texturas de 1920x1080 y recorta.
     VkRect2D crop{};
     bool rebuild = false;
-    bool framegen_swapchain = false;  // frame-generation reserve requested when this swapchain was built
     bool direct_fsr = false; // this swapchain supports direct FSR presentation
     bool capture_layers = false; // this swapchain was created with transfer source usage
 };

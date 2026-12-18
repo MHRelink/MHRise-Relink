@@ -255,6 +255,10 @@ void before_kernel_write(void* p, size_t size) {
     }
 }
 
+bool watchable_heap(uintptr_t address, size_t size) {
+    return g_enabled && size && size <= g_size && address >= g_map && address - g_map <= g_size - size;
+}
+
 bool watchable(uintptr_t address, size_t size) {
     if (!g_enabled || !size) return false;
     bool v0 = false, v1 = false;

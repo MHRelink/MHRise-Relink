@@ -3,6 +3,8 @@ package io.github.iamwilmar.mhriseport;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import io.github.iamwilmar.mhriseport.Controls.Ctl;
 import java.io.File;
 import java.io.RandomAccessFile;
 import java.util.ArrayList;
@@ -87,26 +89,21 @@ final class RiseOptionalModules {
         boolean wirebugControlsEnabled() { return false; }
         boolean screenGestureAEnabled(int state) { return true; }
         long interactionButtons(long buttons, int state, long now) { return buttons; }
-        Bitmap branchIcon(Controls.Ctl owner, int branch) { return null; }
         long[] padCombos() { return new long[0]; }
         long[] keyCombos() { return new long[0]; }
         boolean controlsVisible() { return true; }
-        boolean standaloneCombosVisible() { return true; }
-        boolean actionWheelsEnabled() { return false; }
-        boolean wheelGlowEnabled() { return false; }
-        int wheelGlowStyle() { return 0; }
-        void wheelSettings(Menu ui, int wheel) {}
-        boolean wheelCameraSwipe(int wheel) { return false; }
-        void wheelOpened(int wheel, long now) {}
-        void wheelReleased(int wheel, long now) {}
-        void wheelUsed(int wheel, long now) {}
-        boolean wheelOpen(int wheel, long now) { return false; }
-        long nextWheelExpiry(long now) { return Long.MAX_VALUE; }
         boolean hudAdjustmentAvailable() { return false; }
         boolean shaderWarmupAvailable() { return false; }
         boolean hudAdjustmentEditing() { return false; }
         void hudAdjustmentEditing(boolean active) {}
         void resetHudLayout(float[][] positions) {}
+    }
+
+    static class ActionWheel extends Module {
+        boolean assigned(Controls cfg, int index) { return false; }
+        Ctl down(TouchPad pad, int id, Ctl ordinary, float x, float y) { return null; }
+        void up(int id) {}
+        void draw(Canvas canvas, int alpha) {}
     }
 
     interface ShaderPackVariantSupport {
@@ -115,18 +112,19 @@ final class RiseOptionalModules {
                 throws java.io.IOException;
     }
 
-    private static final String[] CLASSES = {"RiseWheelRetention", "RiseAutoRun", "RiseDrawDistanceModule",
+    private static final String[] CLASSES = {"RiseAutoRun", "RiseDrawDistanceModule",
             "RiseGyroMotionModule", "RiseGameRumbleModule", "RiseSceneLayoutModule", "RiseLoadingControlsModule",
-            "RiseWheelIconsModule", "RiseControllerBindingsModule", "RisePerformanceHudModule",
-            "RiseBindlessArraysModule", "RiseMesaCacheModule", "RiseWheelGlowModule",
-            "RiseControlsExportModule", "RiseHudProbeModule", "RisePalamuteRide", "RiseComboBranchesOnly",
-            "RiseWirebugMode", "RiseWheelCameraSwipe", "RiseHudAdjustmentModule", "RiseLuaReloadModule",
-            "RisePowerHudModule", "RiseWheelCombosModule", "RiseQuestTouchA", "RiseThermalHudModule", "RiseRadialTouch", "RiseItemBarTouch",
+            "RiseControllerBindingsModule", "RisePerformanceHudModule",
+            "RiseBindlessArraysModule", "RiseMesaCacheModule",
+            "RiseControlsExportModule", "RiseHudProbeModule", "RisePalamuteRide", "RiseActionWheel",
+            "RiseWirebugMode", "RiseHudAdjustmentModule", "RiseLuaReloadModule",
+            "RisePowerHudModule", "RiseQuestTouchA", "RiseThermalHudModule", "RiseRadialTouch", "RiseItemBarTouch",
             "RiseLanDiagnosticsModule", "RiseOtherHuntersCompanionsModule", "RiseWidescreenMenuMapModule", "RiseShaderWarmupModule", "RiseSgsr1Module",
             "RiseHighFpsModule", "RisePresentGridModule", "RiseCpuWorkModule", "RiseWidescreenFovModule"};
     static final Module ACTION_BARS = loadActionBars();
     static final RiseOptionalModules EMPTY = new RiseOptionalModules();
     private final ArrayList<Module> modules = new ArrayList<>();
+    ActionWheel actionWheel = new ActionWheel();
 
     private RiseOptionalModules() {}
     private static Module loadActionBars() {
@@ -253,6 +251,7 @@ final class RiseOptionalModules {
                 module.load(prefs);
                 module.attach(context);
                 modules.add(module);
+                if (module instanceof ActionWheel) actionWheel = (ActionWheel) module;
             } catch (ClassNotFoundException removed) {
                 // A deleted module leaves its original game behavior in place.
             } catch (ReflectiveOperationException | LinkageError | RuntimeException error) {
@@ -274,8 +273,6 @@ final class RiseOptionalModules {
     void settings(Menu ui, int page) { for (Module m : modules) m.settings(ui, page); }
     boolean upscaler(Menu ui) { for (Module m : modules) if (m.upscaler(ui)) return true; return false; }
     void luaSettings(Menu ui, GameActivity activity) { for (Module m : modules) m.luaSettings(ui, activity); }
-    void wheelSettings(Menu ui, int wheel) { for (Module m : modules) m.wheelSettings(ui, wheel); }
-    boolean wheelCameraSwipe(int wheel) { for (Module m : modules) if (m.wheelCameraSwipe(wheel)) return true; return false; }
     void exportTo(JSONObject json) throws JSONException { for (Module m : modules) m.exportTo(json); }
     void importFrom(JSONObject json) throws JSONException { if (json != null) for (Module m : modules) m.importFrom(json); }
     void importFrom(JSONObject extensions, JSONObject root) throws JSONException {
@@ -377,10 +374,6 @@ final class RiseOptionalModules {
         return buttons;
     }
     boolean wirebugControlsEnabled() { for (Module m : modules) if (m.wirebugControlsEnabled()) return true; return false; }
-    Bitmap branchIcon(Controls.Ctl owner, int branch) {
-        for (Module m : modules) { Bitmap b = m.branchIcon(owner, branch); if (b != null) return b; }
-        return null;
-    }
     private long[] bindings(boolean keys) {
         int size = 0;
         for (Module m : modules) size += (keys ? m.keyCombos() : m.padCombos()).length;
@@ -395,19 +388,6 @@ final class RiseOptionalModules {
     long[] padCombos() { return bindings(false); }
     long[] keyCombos() { return bindings(true); }
     boolean controlsVisible() { for (Module m : modules) if (!m.controlsVisible()) return false; return true; }
-    boolean standaloneCombosVisible() { for (Module m : modules) if (!m.standaloneCombosVisible()) return false; return true; }
-    boolean actionWheelsEnabled() { for (Module m : modules) if (m.actionWheelsEnabled()) return true; return false; }
-    boolean wheelGlowEnabled() { for (Module m : modules) if (m.wheelGlowEnabled()) return true; return false; }
-    int wheelGlowStyle() { for (Module m : modules) if (m.wheelGlowEnabled()) return m.wheelGlowStyle(); return 0; }
-    void wheelOpened(int wheel, long now) { for (Module m : modules) m.wheelOpened(wheel, now); }
-    void wheelReleased(int wheel, long now) { for (Module m : modules) m.wheelReleased(wheel, now); }
-    void wheelUsed(int wheel, long now) { for (Module m : modules) m.wheelUsed(wheel, now); }
-    boolean wheelOpen(int wheel, long now) { for (Module m : modules) if (m.wheelOpen(wheel, now)) return true; return false; }
-    long nextWheelExpiry(long now) {
-        long expiry = Long.MAX_VALUE;
-        for (Module m : modules) expiry = Math.min(expiry, m.nextWheelExpiry(now));
-        return expiry;
-    }
     boolean hudAdjustmentAvailable() { for (Module m : modules) if (m.hudAdjustmentAvailable()) return true; return false; }
     boolean shaderWarmupAvailable() { for (Module m : modules) if (m.shaderWarmupAvailable()) return true; return false; }
     boolean hudAdjustmentEditing() { for (Module m : modules) if (m.hudAdjustmentEditing()) return true; return false; }

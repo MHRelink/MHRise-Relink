@@ -20,8 +20,10 @@ struct PipelineBudget {
     }
 };
 
+constexpr uint8_t kStableChecks = 30;
+
 inline bool spread_check(bool enabled, uint8_t stable, uint64_t tick, uint64_t salt) {
-    return enabled && stable >= 30 && ((tick + salt) & 3) != 0;
+    return enabled && stable >= kStableChecks && ((tick + salt) & 3) != 0;
 }
 
 inline bool note_check(uint8_t& stable, bool changed) {

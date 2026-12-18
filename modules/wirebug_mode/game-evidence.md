@@ -58,4 +58,4 @@
 
 以上生产探针位于共享的 `runtime/src/loader/rise_wirebug_mode.lua.h`，从原模块脚本原样迁移。它只读玩家和所选 getter；不调用 `isCmd`、不写按键、不借用自动奔跑或弓蓄力状态，不将 `getZRButton()` 的射击语义当翔虫修饰键。仅 `wirebug_mode/wirebug_mode.h` 标记存在时，原生 loader 加载探针；删除该模块后停止采样。
 
-本目录的 Java 模块统一管理 `WIREBUG_A / WIREBUG_X / WIREBUG_B / WIREBUG_XA` 四个快捷控件，只对 A、X、X+A 三个组合变换修饰肩键。B 受身保留原固定组合，普通肩键和手动轮盘组合不在模式转换范围。删除本模块会隐藏全部四个快捷控件并停止其按键输出，其他输入功能保留。
+本目录的 Java 模块统一管理 `WIREBUG_A / WIREBUG_X / WIREBUG_B / WIREBUG_XA` 四个快捷控件，只对 A、X、X+A 三个组合变换修饰肩键。B 受身保留原固定组合，普通肩键和手动组合键不在模式转换范围。删除本模块会隐藏全部四个快捷控件并停止其按键输出，其他输入功能保留。

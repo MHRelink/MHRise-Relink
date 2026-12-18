@@ -26,6 +26,7 @@ void before_kernel_write(void* p, size_t size);
 
 // ¿Se puede vigilar todo [address, address + size)? (heap o pools virtuales conocidos, y la vigilancia encendida)
 bool watchable(uintptr_t address, size_t size);
+bool watchable_heap(uintptr_t address, size_t size);  // Direct heap only, never a virtual pool with possible holes.
 // Las páginas de 4 KB de [address, address + size) que cambiaron desde la última llamada con estas claves (keys: una
 // por página, del que llama; vacío la primera vez): quedan cerradas y se devuelven en tramos (offset, bytes) desde
 // address, para copiarlas justo después.

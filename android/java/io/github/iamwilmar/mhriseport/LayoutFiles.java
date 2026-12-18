@@ -27,7 +27,7 @@ final class LayoutFiles {
 
     static final int MAX_SIDE = 256;
     static final int PRESET_COUNT = 20;
-    private static final int MAX_ENTRY = 4 << 20;  // (a picture or the json: more than this isn't ours)
+    static final int MAX_ENTRY = 4 << 20;  // (a picture or the json: more than this isn't ours)
 
     // An image from the system's picker, made small enough for a button
     static Bitmap readImage(ContentResolver cr, Uri uri) throws IOException {
@@ -100,11 +100,7 @@ final class LayoutFiles {
                 out.write(name.getBytes(StandardCharsets.UTF_8));
                 out.getFD().sync();
             }
-            try {
-                Files.move(temporary.toPath(), nameFile.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            } catch (AtomicMoveNotSupportedException e) {
-                Files.move(temporary.toPath(), nameFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
-            }
+            replace(temporary, nameFile);
         } finally {
             Files.deleteIfExists(temporary.toPath());
         }
@@ -122,13 +118,17 @@ final class LayoutFiles {
                 zip.flush();
                 out.getFD().sync();
             }
-            try {
-                Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            } catch (AtomicMoveNotSupportedException e) {
-                Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
-            }
+            replace(temporary, target);
         } finally {
             Files.deleteIfExists(temporary.toPath());
+        }
+    }
+
+    static void replace(File temporary, File target) throws IOException {
+        try {
+            Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } catch (AtomicMoveNotSupportedException e) {
+            Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
         }
     }
 
@@ -232,17 +232,20 @@ final class LayoutFiles {
     }
 
     private static void validatePictures(java.util.Map<String, byte[]> files) throws IOException {
-        for (java.util.Map.Entry<String, byte[]> entry : files.entrySet()) {
-            byte[] bytes = entry.getValue();
-            BitmapFactory.Options probe = new BitmapFactory.Options();
-            probe.inJustDecodeBounds = true;
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.length, probe);
-            if (probe.outWidth <= 0 || probe.outWidth > MAX_SIDE || probe.outHeight <= 0 || probe.outHeight > MAX_SIDE)
-                throw new IOException("invalid module image: " + entry.getKey());
-            Bitmap image = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
-            if (image == null) throw new IOException("invalid module image data: " + entry.getKey());
-            image.recycle();
-        }
+        for (java.util.Map.Entry<String, byte[]> entry : files.entrySet())
+            decodePicture(entry.getKey(), entry.getValue()).recycle();
+    }
+
+    static Bitmap decodePicture(String name, byte[] bytes) throws IOException {
+        if (bytes.length > MAX_ENTRY) throw new IOException("oversized module image: " + name);
+        BitmapFactory.Options probe = new BitmapFactory.Options();
+        probe.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.length, probe);
+        if (probe.outWidth <= 0 || probe.outWidth > MAX_SIDE || probe.outHeight <= 0 || probe.outHeight > MAX_SIDE)
+            throw new IOException("invalid module image: " + name);
+        Bitmap image = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+        if (image == null) throw new IOException("invalid module image data: " + name);
+        return image;
     }
 
     private static byte[] read(InputStream in) throws IOException {

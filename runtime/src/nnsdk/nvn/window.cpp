@@ -81,7 +81,7 @@ std::mutex g_present_mutex;
 // Presentation is outside Executor::run(); keep its host waits visible without changing their order.
 struct PresentStats {
     std::atomic<uint64_t> show_ns{0}, async_wait_ns{0}, sleep_ns{0}, slot_ns{0}, acquire_ns{0};
-    std::atomic<uint64_t> record_ns{0}, submit_ns{0}, queue_ns{0}, release_ns{0};
+    std::atomic<uint64_t> record_ns{0}, executor_lock_ns{0}, submit_ns{0}, queue_ns{0}, queue_lock_ns{0}, release_ns{0};
 } g_present_stats;
 
 struct PresentTimer {
@@ -161,9 +161,7 @@ bool build_swapchain(nvn::Window& w) {
             caps.currentTransform, transform);
     VkSwapchainCreateInfoKHR info{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
     info.surface = w.surface;
-    // Without present fences keep the reserve: live resizing must also wait for the compositor.
-    w.framegen_swapchain = NVN_FLAG("lsfg") || !c->present_fences;
-    info.minImageCount = std::max(nvn::lsfg::swapchain_images(caps, w.framegen_swapchain), caps.minImageCount);
+    info.minImageCount = std::max(nvn::lsfg::swapchain_images(caps), caps.minImageCount);
     info.imageFormat = format.format;
     w.format = format.format;
     info.imageColorSpace = format.colorSpace;
@@ -366,18 +364,12 @@ struct GameClock {  // App+0x41c..0x434
 };
 static_assert(sizeof(GameClock) == 0x434 + 4 - 0x41c);
 
+const game_profile::Profile* g_clock_profile = nullptr;
+
 GameClock* game_clock() {
-    static const auto* profile = game_profile::for_build_id(nnsdk::host().main_build_id);
-    static const uint8_t* base = nnsdk::host().main_base;
-    static const bool known = [] {
-        const auto& h = nnsdk::host();
-        const bool ok = profile && game_profile::matches_game_clock(
-            *profile, base, h.main_text_size, h.main_size);
-        NVN_LOG("reloj del juego: %s\n", ok ? profile->id : "sin mapa FPS verificado");
-        return ok;
-    }();
-    if (!known) return nullptr;
-    const uint64_t app = *reinterpret_cast<const volatile uint64_t*>(base + profile->fps_app_pointer);
+    if (!g_clock_profile) return nullptr;
+    const auto* base = nnsdk::host().main_base;
+    const uint64_t app = *reinterpret_cast<const volatile uint64_t*>(base + g_clock_profile->fps_app_pointer);
     if (!app) return nullptr;  // aún sin via.Application
     auto* c = reinterpret_cast<GameClock*>(app + 0x41c);
     return c->base == 60.0f ? c : nullptr;
@@ -594,15 +586,16 @@ void log_pace(const nvn::Window& w) {
     const uint64_t show = take(g_present_stats.show_ns), async_wait = take(g_present_stats.async_wait_ns);
     const uint64_t sleep = take(g_present_stats.sleep_ns), slot = take(g_present_stats.slot_ns);
     const uint64_t acquire = take(g_present_stats.acquire_ns), record = take(g_present_stats.record_ns);
+    const uint64_t executor_lock = take(g_present_stats.executor_lock_ns);
     const uint64_t submit = take(g_present_stats.submit_ns), queue = take(g_present_stats.queue_ns);
-    const uint64_t release = take(g_present_stats.release_ns);
+    const uint64_t queue_lock = take(g_present_stats.queue_lock_ns), release = take(g_present_stats.release_ns);
     if (NVN_FLAG("perf_stats")) {
         const double scale = 1e-6 / std::max<uint64_t>(frames, 1);
-        NVN_LOG("perfil present (host ms/game frame): show %.2f (slot %.2f, acquire %.2f, record+executor lock %.2f, "
-                "submit+queue lock %.2f, queue present+lock %.2f; release fence %.2f overlaps show); "
+        NVN_LOG("perfil present (host ms/game frame): show %.2f (slot %.2f, acquire %.2f, record+executor lock %.2f (lock %.2f), "
+                "submit+queue lock %.2f, queue present+lock %.2f (lock %.2f); release fence %.2f overlaps show); "
                 "async wait %.2f, pacing sleep %.2f\n",
-                show * scale, slot * scale, acquire * scale, record * scale, submit * scale, queue * scale,
-                release * scale, async_wait * scale, sleep * scale);
+                show * scale, slot * scale, acquire * scale, record * scale, executor_lock * scale, submit * scale, queue * scale,
+                queue_lock * scale, release * scale, async_wait * scale, sleep * scale);
     }
     std::string slowest;
     uint64_t slowest_ns = 0;
@@ -677,6 +670,14 @@ float game_max_fps(int cap) {
 }
 }  // namespace
 
+void nnsdk::init_game_clock() {
+    const auto& h = host();
+    const auto* profile = game_profile::for_build_id(h.main_build_id);
+    g_clock_profile = profile && game_profile::matches_game_clock(*profile, h.main_base, h.main_text_size, h.main_size)
+                          ? profile : nullptr;
+    NVN_LOG("reloj del juego: %s\n", g_clock_profile ? g_clock_profile->id : "sin mapa FPS verificado");
+}
+
 // La ventana de Android cambió (la app se fue a segundo plano o volvió; ver NnsdkWindow): se suelta el swapchain y la
 // superficie de la vieja y, si hay una nueva, se crean en ella. Antes, al volver del escritorio la pantalla se quedaba
 // en negro (se seguía presentando en la ventana destruida).
@@ -684,7 +685,6 @@ void follow_native_window(nvn::Window& w) {
     NnsdkWindow* state = nnsdk::host().window_state;
     const uint32_t serial = state ? state->serial.load(std::memory_order_acquire) : 0;
     nvn::VkContext* c = nvn::vk();
-    if (w.swapchain && c->present_fences && w.framegen_swapchain != NVN_FLAG("lsfg")) w.rebuild = true;
     if (!w.rebuild && (!state || serial == state->done.load(std::memory_order_relaxed))) return;
     void* now = state ? state->window.load(std::memory_order_acquire) : w.native_window;
     if (now != w.native_window || !w.swapchain || w.rebuild) {
@@ -732,12 +732,9 @@ void show(nvn::Window& w, nvn::ResourceRef<nvn::Texture> source) {
     hud::real_frame(std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count());
     // Enqueue generated frames first; the real frame is scheduled after the last one (lsfg/framegen.cpp).
-    const int64_t lead_ns = NVN_FLAG("lsfg") && c->display_timing
-                                ? g_lsfg_pacer.margin_ns(c->device, w.swapchain)
-                                : 0;
-    const lsfg::GeneratedFrame generated = lsfg::present_generated(w, source, lead_ns);
+    const lsfg::GeneratedFrame generated = lsfg::present_generated(w, source);
     if (w.rebuild) return;
-    if (generated.present_id) g_lsfg_pacer.queued_generated(generated.present_id, generated.queued_ns);
+    if (generated.present_id) g_lsfg_pacer.queued_generated(generated.present_id, generated.present_ns);
     PresentSlot& slot = g_presenter.slots[g_presenter.next];
     g_presenter.next = (g_presenter.next + 1) % kPresentSlots;
 
@@ -785,7 +782,9 @@ void show(nvn::Window& w, nvn::ResourceRef<nvn::Texture> source) {
     // El blit lee la imagen de la textura: desde grabarlo hasta enviarlo, con el lock del ejecutor. Así, si el
     // juego la retira, se libera tras un envío del ejecutor posterior a este (va detrás en la cola).
     PresentTimer record_timer(g_present_stats.record_ns);
+    PresentTimer executor_timer(g_present_stats.executor_lock_ns);
     std::unique_lock executor_lock(executor_mutex());
+    executor_timer.stop();
     Texture* t = source.get();
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -830,15 +829,17 @@ void show(nvn::Window& w, nvn::ResourceRef<nvn::Texture> source) {
 
     // Con un generado delante, el real no antes de un refresco después: con los dos listos en el mismo refresco,
     // el compositor de Android se queda con el más nuevo y tira el otro (en pantalla seguían saliendo 30).
-    // The generated-frame lead already includes <data>/lsfg_margen; place the real one refresh after the last generated.
     VkPresentTimeGOOGLE when{};
     if (generated.present_id && c->display_timing) {
         when.presentID = generated.present_id + 1;  // par: el real detrás del último generado
-        when.desiredPresentTime = static_cast<uint64_t>(generated.desired_ns + lsfg::spacing_ns());
+        when.desiredPresentTime = static_cast<uint64_t>(
+            generated.present_ns + lsfg::spacing_ns() + g_lsfg_pacer.margin_ns(c->device, w.swapchain));
     }
     {
         PresentTimer queue_timer(g_present_stats.queue_ns);
+        PresentTimer lock_timer(g_present_stats.queue_lock_ns);
         std::lock_guard queue_lock(vk_queue_mutex());
+        lock_timer.stop();
         r = w.queue_image(image, generated.present_id ? &when : nullptr);
     }
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
@@ -929,7 +930,7 @@ void nvn::present(Window& w, int index) {
         const int64_t period_ns = fps > 0.0f ? static_cast<int64_t>(1e9 / fps) : 16'666'667LL * std::max(w.present_interval, 1);
         g_frame_period_ns.store(period_ns, std::memory_order_relaxed);
 #ifdef NVN_HAS_DYNRES_GUARD
-        dynamic_resolution(nvn::dynres::budget_ns(cap, period_ns));
+        dynamic_resolution(g_dynres.guard.budget_ns(cap, game_fps, period_ns));
 #else
         dynamic_resolution(period_ns);
 #endif
@@ -981,10 +982,13 @@ void nvn::present(Window& w, int index) {
     if (secs >= 5.0) {
         if (NVN_FLAG("verbose_log")) {
             NVN_LOG("%.1f fps (frame %llu)\n", window_frames / secs, static_cast<unsigned long long>(w.presented));
+        }
+        if (NVN_FLAG("verbose_log") || NVN_FLAG("perf_stats")) {
             // El reloj del juego: su MaxFps, lo que midió de la última vuelta y el paso que dio (a 60 fps, ~16,7 ms y 1).
-            if (const GameClock* c = game_clock())
-                NVN_LOG("reloj del juego: MaxFps %.0f, vuelta %.1f ms, paso %.2f frames de 60 Hz (%.4f s)\n", c->max_fps,
-                        c->frame_ms, c->dt * 60.0f, c->dt);
+            const GameClock* gc = game_clock();
+            NVN_LOG("game FPS: %.1f real, menu %d, target %.2f ms, clock %s, MaxFps %.1f, frame %.2f ms, dt60 %.2f\n",
+                    window_frames / secs, fps_cap(), frame_period_ns() / 1e6, gc ? "verified" : "unknown",
+                    gc ? gc->max_fps : 0.0f, gc ? gc->frame_ms : 0.0f, gc ? gc->dt * 60.0f : 0.0f);
         }
         window_start = now;
         window_frames = 0;

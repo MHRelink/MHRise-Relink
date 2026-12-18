@@ -197,8 +197,9 @@ SamplerDesc sampler_desc(const void* sampler) {
 }
 
 void release_sampler(nvn::Sampler& s) {
-    for (auto* vk : {&s.vk, &s.vk_af, &s.vk_lit})
-        if (*vk) nvn::retire_sampler(std::exchange(*vk, VK_NULL_HANDLE));
+    for (auto& variants : s.vk)
+        for (auto& vk : variants)
+            if (vk) nvn::retire_sampler(std::exchange(vk, VK_NULL_HANDLE));
 }
 
 }  // namespace

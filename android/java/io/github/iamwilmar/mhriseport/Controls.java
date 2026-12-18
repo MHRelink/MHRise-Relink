@@ -661,7 +661,7 @@ final class Controls {
             place[k][0] = clampFloat(e.optDouble("x", place[k][0]), HOME[k][0], 0.02, 0.98);
             place[k][1] = clampFloat(e.optDouble("y", place[k][1]), HOME[k][1], 0.03, 0.97);
             place[k][2] = clampFloat(e.optDouble("scale", place[k][2]), HOME[k][2], 0.5, 2.5);
-            shown[k] = e.optBoolean("shown", shown[k]);
+            shown[k] = e.optBoolean("shown", c.combo() || shown[k]);
             shape[k] = clampInt(e.optInt("shape", 0), 0, SHAPES.length - 1);
             icon[k] = clampInt(e.optInt("icon", 0), 0, ICONS.length - 1);
             hold[k] = e.optBoolean("hold", false);
@@ -771,10 +771,20 @@ final class Controls {
         if (image[o]) clearImage(Ctl.values()[o]);
     }
 
-    // The first combo with no buttons (-1: all taken)
+    void setCombo(int k, long buttons, long pad) {
+        if (combo[k] == 0 && buttons != 0) shown[Ctl.COMBO1.ordinal() + k] = true;
+        combo[k] = buttons;
+        comboPad[k] = buttons == 0 ? 0 : pad;
+    }
+
+    boolean onWheel(Ctl control) {
+        return control.combo() && optional().actionWheel.assigned(this, control.comboIndex());
+    }
+
+    // Add and Copy need a free standalone slot, not an empty branch reserved by the layout.
     int freeCombo() {
         for (int i = 0; i < COMBOS; i++)
-            if (combo[i] == 0) return i;
+            if (combo[i] == 0 && !optional().actionWheel.assigned(this, i)) return i;
         return -1;
     }
 

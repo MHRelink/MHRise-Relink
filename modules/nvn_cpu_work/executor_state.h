@@ -75,6 +75,7 @@ struct BufferMemo {
     };
     bool valid = false;
     Epoch epoch{};
+    uint64_t checked_writes = 0;
     VkPipelineLayout layout{};
     Stages stages{};
     std::vector<Read> reads;
@@ -82,9 +83,24 @@ struct BufferMemo {
     std::vector<uint32_t> offsets;
     std::vector<uint64_t> contents;
 
+    // Keep the buffer prefix in place. Dynamic draws append views and may materialize temporary buffer infos.
+    void begin_draw(bool reuse, bool dynamic) {
+        if (!reuse) {
+            valid = false;
+            reads.clear();
+            buffers.clear();
+            offsets.clear();
+            contents.clear();
+        } else if (dynamic) {
+            buffers.clear();
+            contents.resize(2 * offsets.size());
+        }
+    }
+
     template<class Binding, class Lookup, class Copies>
-    bool matches(Epoch current, VkPipelineLayout next, const QueueState& state, Binding binding, Lookup lookup, Copies& copied) const {
+    bool matches(Epoch current, VkPipelineLayout next, const QueueState& state, Binding binding, Lookup lookup, Copies& copied) {
         if (!valid || current != epoch || layout != next || stages != stage_key(state)) return false;
+        const bool recheck_copies = checked_writes != copied.invalidations();
         for (size_t i = 0; i < reads.size(); ++i) {
             const Read& read = reads[i];
             if (!binding(i, read)) return false;
@@ -92,16 +108,18 @@ struct BufferMemo {
                 VkDeviceSize at = 0;
                 const auto* m = lookup(read.address, read.size, &at);
                 if (!m || m->buffer != read.buffer || at != read.offset) return false;
-            } else if (read.kind == Read::Staging) {
+            } else if (read.kind == Read::Staging && recheck_copies) {
                 const auto* copy = copied.find(read.address, read.bytes);
                 if (!copy || copy->first != read.buffer || copy->second != read.offset) return false;
             }
         }
+        checked_writes = copied.invalidations();
         return true;
     }
 };
 
 struct State {
+    bool watch_static = false;
     bool pso = true, compute_skip = true, buffer_memo = true, mirror_memo = true, no_budget = false;
     uint64_t stamp = 0, overlay_epoch = 0;
     PsoKey key{};
@@ -110,7 +128,13 @@ struct State {
     BufferMemo memo;
     PipelineBudget budget;
 
+    // A draw may stop after fetching streams but before setting Vulkan input state.
+    std::array<uint32_t, kMaxVertexBuffers> vertex_extent{};
+    uint32_t extent_inputs = UINT32_MAX, bound_inputs = UINT32_MAX;
+
     template<class T> void command() {
+        if constexpr (std::is_same_v<T, cmd::BindVertexAttribs>) extent_inputs = bound_inputs = UINT32_MAX;
+        if constexpr (std::is_same_v<T, cmd::BindVertexStreams>) bound_inputs = UINT32_MAX;
         if constexpr (!(std::is_same_v<T, cmd::BindUniformBuffers> || std::is_same_v<T, cmd::BindStorageBuffer> ||
                         std::is_same_v<T, cmd::BindTexture> || std::is_same_v<T, cmd::BindSampler> ||
                         std::is_same_v<T, cmd::BindImage> || std::is_same_v<T, cmd::BindVertexBuffers> ||

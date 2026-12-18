@@ -33,6 +33,7 @@ void start_cheats();  // cheats.cpp
 
 extern "C" void nnsdk_attach(const NnsdkHost* host) {
     g_host = *host;
+    nnsdk::init_game_clock();  // Validate the original limiter before any live overrides.
     nnsdk::start_cheats();
 }
 

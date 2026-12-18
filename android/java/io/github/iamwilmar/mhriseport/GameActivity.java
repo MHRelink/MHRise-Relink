@@ -692,7 +692,7 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
     void pickImage(java.util.function.Consumer<android.graphics.Bitmap> callback) {
         imageFor = null;
         optionalImage = callback;
-        afterPick = () -> new SettingsMenu(this, controls).show();
+        afterPick = null; // The module's settings dialog stays open behind the picker.
         start(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), PICK_IMAGE);
     }
 

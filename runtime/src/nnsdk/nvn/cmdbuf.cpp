@@ -63,7 +63,7 @@ CommandList* recording(void* cmd) {
 }
 
 // --- Listas recicladas ---
-// Una lista grande (~35k comandos, 11-14 MB) crecía desde vacía en cada BeginRecording: realloc por
+// Una lista grande (~35k comandos) crecía desde vacía en cada BeginRecording: realloc por
 // duplicación, fallos de página y munmap al borrarla, ~5 % de la CPU. Las que la cola ya reprodujo vuelven
 // aquí (recycle_command_list) y BeginRecording reutiliza su memoria: clear() conserva la capacidad y, con
 // Command trivial, no recorre los comandos. Cada command buffer pide una lista del tamaño de su última
@@ -77,7 +77,10 @@ std::vector<CommandList*> g_pool;
 size_t g_pool_bytes = 0;  // capacidad de las listas del pool
 std::atomic<bool> g_recycle{true};
 
-size_t capacity_bytes(const CommandList& list) { return list.commands.capacity() * sizeof(Command); }
+size_t capacity_bytes(const CommandList& list) {
+    return list.commands.capacity() * sizeof(Command) + list.targets.capacity() * sizeof(cmd::SetRenderTargets) +
+           list.fences.capacity() * sizeof(void*);
+}
 
 // La lista del pool que mejor le viene a una grabación de unos `hint` comandos: la más pequeña en la que
 // caben o, si no cabe en ninguna, la más grande. nullptr si el pool está vacío.
@@ -105,7 +108,7 @@ CommandList* take_list(size_t hint) {
             const bool by_count = g_pool.size() > kPoolLists;
             size_t victim = 0;
             for (size_t k = 1; k < g_pool.size(); k++) {
-                const size_t cap = g_pool[k]->commands.capacity(), victim_cap = g_pool[victim]->commands.capacity();
+                const size_t cap = capacity_bytes(*g_pool[k]), victim_cap = capacity_bytes(*g_pool[victim]);
                 if (by_count ? cap < victim_cap : cap > victim_cap) victim = k;
             }
             excess.push_back(g_pool[victim]);
@@ -135,6 +138,8 @@ CommandList* new_list(size_t hint) {
     }
     if (CommandList* list = take_list(hint)) {
         list->commands.clear();
+        list->targets.clear();
+        list->fences.clear();
         list->spilled.clear();
         list->reset_inline();
         return list;
@@ -159,7 +164,7 @@ void grow(CommandList& list) {
     recycle_command_list(bigger);
 }
 
-// Se construye directamente en la lista (sin un Command temporal de 344 bytes que luego se mueve).
+// Se construye directamente en la lista (sin un Command temporal).
 template <typename T>
 void add(CommandList& list, T&& c) {
     if (list.commands.size() == list.commands.capacity()) [[unlikely]]
@@ -311,7 +316,7 @@ void nvnCommandBufferSetRenderTargets(void* cmd, int count, void* const* colors,
         }
         NVN_LOG("SetRenderTargets %d:%s depth %p->%s\n", count, s.c_str(), depth, c.depth ? "ok" : "NULO");
     }
-    record(cmd, c);
+    if (CommandList* list = recording(cmd)) add(*list, list->save_targets(c));
 }
 void nvnCommandBufferClearColor(void* cmd, int index, const float* color, int mask) {
     cmd::ClearColor c{index, {}, mask};
@@ -538,7 +543,12 @@ void nvnCommandBufferResetCounter(void*, int) {}
 void nvnCommandBufferClearBuffer(void* cmd, uint64_t address, size_t size, uint32_t value) {
     record(cmd, cmd::ClearBuffer{address, size, value});
 }
-void nvnCommandBufferFenceSync(void* cmd, void* sync, int, int flags) { record(cmd, cmd::FenceSync{sync, flags}); }
+void nvnCommandBufferFenceSync(void* cmd, void* sync, int, int flags) {
+    if (CommandList* list = recording(cmd)) {
+        list->fences.push_back(sync);
+        add(*list, cmd::FenceSync{flags});  // The visibility operation must still execute in command order.
+    }
+}
 // Constantes en línea (las de cada draw en MH Rise): los bytes se copian ahora a la lista y se escriben en
 // buffer + offset al reproducir, entre los comandos de antes y los de después (ver el ejecutor).
 void nvnCommandBufferUpdateUniformBuffer(void* cmd, uint64_t buffer, size_t buffer_size, int64_t offset, size_t size,

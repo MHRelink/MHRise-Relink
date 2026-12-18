@@ -56,7 +56,13 @@ local function off()
     previous, wrote, stick_before = nil, nil, nil
 end
 
+-- Camera forward is -Z in view space. Row 1 projects world up onto that axis.
+local function view_up()
+    return -sdk.get_primary_camera():call("get_ViewMatrix()")[1].z
+end
+
 local function learn(axis, op, other, angles)
+    if axis == "y" and learned.y then return end
     if not previous or math.abs(op) < 0.3 or math.abs(other) > 0.15 then
         votes[axis] = {}
         return
@@ -66,12 +72,23 @@ local function learn(axis, op, other, angles)
         local d = math.abs(wrap(component(angles, i) - previous[i]))
         if d > size then best, size = i, d end
     end
-    if size < 1e-4 then return end
+    if size < 1e-4 then
+        if axis == "y" then votes.y = {} end
+        return
+    end
+    local v = votes[axis]
+    if axis == "y" then
+        -- Don't learn pitch from camera inertia, a fixed view or an unconfirmed stick direction.
+        local ok, up = pcall(view_up)
+        if not ok or not (math.abs(up) <= 1.001) then votes.y = {}; return end
+        local rise = up - (v.up or up)
+        v.up = up
+        if math.abs(rise) < 1e-4 or rise * op <= 0 then v.count = 0; return end
+    end
     local turn = wrap(component(angles, best) - previous[best])
     local sign = (turn > 0) == (op > 0) and 1 or -1
-    local v = votes[axis]
     if v.component == best and v.sign == sign then v.count = v.count + 1
-    else votes[axis] = {component = best, sign = sign, count = 1}; v = votes[axis] end
+    else v.component, v.sign, v.count = best, sign, 1 end
     if v.count >= 3 then
         local was = learned[axis]
         if not was or was.component ~= best or was.sign ~= sign then
@@ -103,7 +120,7 @@ re.on_pre_application_entry("UpdateBehavior", function()
         reverse_seen = reverse
         learned = {x = nil, y = nil}
         votes = {x = {}, y = {}}
-        lo, hi, misses, wrote = nil, nil, 0, nil
+        lo, hi, misses, wrote, stick_before = nil, nil, 0, nil, nil
     end
     if not scale_checked and math.abs(angles.y) + math.abs(angles.x) > 0.05 then
         local ok, degrees = pcall(function() return ideal:call("get_CameraEulerAngle_Degree") end)
@@ -143,12 +160,13 @@ re.on_pre_application_entry("UpdateBehavior", function()
     end
     do
         local sx, sy, held = touch_stick()
+        if votes.y.up and (not held or not stick_before or wrote) then votes.y = {} end
         stick_before = held and {sx, sy} or nil
     end
 
     local mask = (learned.x and 1 or 0) | (learned.y and 2 or 0)
     set_direct(mask)
-    local dx, dy = take()
+    local dx, up = take()
     wrote = nil
     local changed = false
     local turn_across, turn_up  -- {component, how far} for the smoothed angles too
@@ -161,13 +179,12 @@ re.on_pre_application_entry("UpdateBehavior", function()
         turn_across = {c, delta}
         changed = true
     end
-    if learned.y and dy ~= 0 then
+    if learned.y and up ~= 0 then
         local c = learned.y.component
         local before = component(angles, c)
         local limit = PITCH_LIMIT * scale
         local low, high = math.min(-limit, lo or -limit), math.max(limit, hi or limit)
-        -- (a drag down is the stick down: -y)
-        local a = math.max(low, math.min(high, before - learned.y.sign * dy * GAIN * scale))
+        local a = math.max(low, math.min(high, before + learned.y.sign * up * GAIN * scale))
         set_component(angles, c, a)
         wrote = wrote or {axis = "y", component = c, before = before, delta = a - before}
         turn_up = {c, a - before, low, high}

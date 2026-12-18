@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <bit>
 #ifdef __ANDROID__
 #include <sys/system_properties.h>
 #endif
@@ -140,6 +141,16 @@ bool read_touch(Touch* t) {
 }
 
 class Hud {
+    // Use the same live switches to decide whether to draw and which rows to rasterize.
+    struct Metrics {
+        bool frame_time = !NVN_FLAG("no_hud_frametime");
+        bool cpu = !NVN_FLAG("no_hud_cpu");
+        bool gpu = !NVN_FLAG("no_hud_gpu");
+        bool ram = !NVN_FLAG("no_hud_ram");
+        bool heat = false, power = false;
+        int building = -1;
+    };
+
 public:
     void real_frame(int64_t now) {
         if (last_real_ && now > last_real_) {
@@ -171,50 +182,54 @@ public:
 #ifdef NVN_HAS_SHADER_BRIEF
         shaders = shaders && shader_visibility_.visible(pending, now);
 #endif
-        bool stats = !NVN_FLAG("no_hud_frametime") || !NVN_FLAG("no_hud_cpu") || !NVN_FLAG("no_hud_gpu") ||
-                     !NVN_FLAG("no_hud_ram") || shaders;
+        Metrics metrics;
+        if (shaders) metrics.building = pending;
 #if __has_include("thermal_hud/thermal_hud.h")
-        stats = stats || thermal_hud::enabled();
+        metrics.heat = thermal_hud::enabled();
 #endif
 #if __has_include("power_hud/power_hud.h")
-        stats = stats || !NVN_FLAG("no_hud_power");
+        metrics.power = !NVN_FLAG("no_hud_power");
 #endif
-        if (!hidden_ && stats) {
+        if (metrics.frame_time || metrics.cpu || metrics.gpu || metrics.ram || metrics.heat || metrics.power || shaders) {
             if (extent.width >= kX + kStatsW && extent.height >= kY + kStatsH &&
                 reserve(uploads.counter, kStatsW, kStatsH)) {
-                sample(now);
-                Buffer& b = *uploads.counter;
+                sample(now, metrics.gpu);
                 uint32_t bw = 0, bh = 0;
-                draw_stats(reinterpret_cast<Rgba*>(b.data), bgra, &bw, &bh, shaders ? pending : -1);
+                draw_stats(bgra, &bw, &bh, metrics);
                 VkBufferImageCopy region{};
                 region.bufferRowLength = kStatsW;
                 region.bufferImageHeight = kStatsH;
                 region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
                 region.imageOffset = {kX, kY, 0};
                 region.imageExtent = {bw, bh, 1};
-#if __has_include("performance_hud/performance_hud.h")
-                if (!performance_hud::record(uploads.performance, cmd, image, extent, format,
-                        b.data, b.size, region, true, bgra))
-#endif
-                    overlay_copy(cmd, b, image, region);
+                record_counter(uploads, cmd, image, extent, format, region, true, bgra);
             }
         } else if (!hidden_ && extent.width >= kX + kW && extent.height >= kY + kH && reserve(uploads.counter, kW, kH)) {
-            Buffer& b = *uploads.counter;
-            draw(reinterpret_cast<Rgba*>(b.data), bgra);
+            draw(bgra);
             VkBufferImageCopy region{};
             region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
             region.imageOffset = {kX, kY, 0};
             region.imageExtent = {kW, kH, 1};
-#if __has_include("performance_hud/performance_hud.h")
-            if (!performance_hud::record(uploads.performance, cmd, image, extent, format,
-                    b.data, b.size, region, false, bgra))
-#endif
-                overlay_copy(cmd, b, image, region);
+            record_counter(uploads, cmd, image, extent, format, region, false, bgra);
         }
         record_panel(uploads, cmd, image, extent, bgra, now);
     }
 
 private:
+    // Horizontal layout scans the glyphs twice. Keep those reads off potentially uncached Vulkan upload memory.
+    static_assert(kW * kH <= kStatsW * kStatsH);
+    uint32_t pixels_[kStatsW * kStatsH]{};
+    void record_counter(Uploads& uploads, VkCommandBuffer cmd, VkImage image, VkExtent2D extent, VkFormat format,
+                        VkBufferImageCopy region, bool stats, bool bgra) {
+        Buffer& b = *uploads.counter;
+#if __has_include("performance_hud/performance_hud.h")
+        if (performance_hud::record(uploads.performance, cmd, image, extent, format,
+                pixels_, b.size, region, stats, bgra)) return;
+#endif
+        const uint32_t stride = region.bufferRowLength ? region.bufferRowLength : region.imageExtent.width;
+        std::memcpy(b.data, pixels_, sizeof(uint32_t) * stride * region.imageExtent.height);
+        overlay_copy(cmd, b, image, region);
+    }
     static void overlay_copy(VkCommandBuffer cmd, const Buffer& b, VkImage image, const VkBufferImageCopy& region) {
         order_present_writes(cmd, image);
         vkCmdCopyBufferToImage(cmd, b.buffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
@@ -508,49 +523,55 @@ private:
                                              "/sys/kernel/ged/hal/gpu_utilization"};
         constexpr int kCount = sizeof kPaths / sizeof kPaths[0];
         char buf[64];
+        bool readable = false;
         for (int k = gpu_source_ >= 0 ? gpu_source_ : 0; k < kCount; k++) {
             if (gpu_source_ == -1) break;
             if (!read_file(kPaths[k], buf, sizeof buf)) {
                 if (gpu_source_ >= 0) return -1;  // (it was readable a moment ago: a hiccup)
                 continue;
             }
+            readable = true;
             int value = -1;
             if (k == 1) {  // "busy total": cycles in the last sample window
                 unsigned long long busy = 0, total = 0;
-                if (sscanf(buf, "%llu %llu", &busy, &total) == 2) value = total ? static_cast<int>(busy * 100 / total) : 0;
+                if (sscanf(buf, "%llu %llu", &busy, &total) == 2 && total)
+                    value = static_cast<int>(100.0 * std::min(busy, total) / total);
             } else {
-                value = atoi(buf);
+                sscanf(buf, "%d", &value);
             }
             if (value < 0) continue;
             if (gpu_source_ < 0) NVN_LOG("hud: GPU load from %s\n", kPaths[k]);
             gpu_source_ = k;
             return std::min(value, 100);
         }
+        if (readable) return -1;  // An empty sample window can recover on the next tick.
         if (gpu_source_ == -2) NVN_LOG("hud: this phone doesn't let apps read the GPU load\n");
         gpu_source_ = -1;
         return -1;
     }
     // Everything the lines show, twice a second (a few small reads: nothing next to a frame)
-    void sample(int64_t now) {
+    void sample(int64_t now, bool show_gpu) {
         if (sampled_at_ && now - sampled_at_ < 500'000'000) return;
         char buf[512];
-        uint64_t ticks = 0;
+        int64_t ticks = -1;
         if (read_file("/proc/self/stat", buf, sizeof buf)) {
             // (after the name in brackets: state, then 10 fields, then utime and stime)
             if (const char* p = strrchr(buf, ')')) {
                 unsigned long ut = 0, st = 0;
-                if (sscanf(p + 2, "%*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %lu %lu", &ut, &st) == 2) ticks = ut + st;
+                if (sscanf(p + 1, " %*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %lu %lu", &ut, &st) == 2) ticks = ut + st;
             }
         }
-        if (sampled_at_ && ticks >= cpu_ticks_) {
-            static const double hz = static_cast<double>(sysconf(_SC_CLK_TCK));
-            static const double cores = static_cast<double>(std::max(1L, sysconf(_SC_NPROCESSORS_CONF)));
+        static const double hz = sysconf(_SC_CLK_TCK), cores = sysconf(_SC_NPROCESSORS_CONF);
+        cpu_ = -1;
+        if (sampled_at_ && cpu_ticks_ >= 0 && ticks >= cpu_ticks_ && hz > 0 && cores > 0) {
             const double busy = static_cast<double>(ticks - cpu_ticks_) / hz, wall = (now - sampled_at_) / 1e9;
             cpu_ = static_cast<int>(std::min(100.0, 100.0 * busy / (wall * cores)) + 0.5);
         }
         cpu_ticks_ = ticks;
         sampled_at_ = now;
-        if (!NVN_FLAG("no_hud_gpu")) gpu_ = gpu_busy();
+        gpu_ = show_gpu ? gpu_busy() : -1;
+        ram_app_ = -1.0f;
+        ram_total_ = 0.0f;
         if (read_file("/proc/self/statm", buf, sizeof buf)) {
             unsigned long size = 0, resident = 0;
             if (sscanf(buf, "%lu %lu", &size, &resident) == 2)
@@ -559,8 +580,8 @@ private:
         if (read_file("/proc/meminfo", buf, sizeof buf)) {
             unsigned long total = 0, available = 0;
             if (const char* t = strstr(buf, "MemTotal:")) sscanf(t + 9, "%lu", &total);
-            if (const char* a = strstr(buf, "MemAvailable:")) sscanf(a + 13, "%lu", &available);
-            if (total) {
+            const char* a = strstr(buf, "MemAvailable:");
+            if (total && a && sscanf(a + 13, "%lu", &available) == 1) {
                 ram_total_ = static_cast<float>(static_cast<double>(total) * 1024.0 / 1000000000.0);
                 ram_used_ = static_cast<float>(static_cast<double>(total - std::min(total, available)) * 1024.0 / 1000000000.0);
             }
@@ -578,8 +599,12 @@ private:
             low_fps_ = sorted[at] > 0 ? static_cast<float>(1000.0 / sorted[at]) : 0.0f;
         }
     }
+    Rgba fps_color() const {
+        const int target = generated_.empty() ? 30 : 60;
+        return shown_ >= target - 1 ? kGood : shown_ >= target * 5 / 6 ? kWarn : kBad;
+    }
     // The box: the FPS (in its colour) and each line that's on. bw, bh: the part of the buffer drawn.
-    void draw_stats(Rgba* px, bool bgra, uint32_t* bw, uint32_t* bh, int building) {
+    void draw_stats(bool bgra, uint32_t* bw, uint32_t* bh, const Metrics& metrics) {
         if (last_real_ - text_at_ > 250000000 || !text_at_) {
             text_at_ = last_real_;
             shown_ = static_cast<int>(reals_.size() + generated_.size());
@@ -590,32 +615,37 @@ private:
         };
         Line lines[kStatsLines];
         int n = 0;
-        const int target = generated_.empty() ? 30 : 60;
-        const Rgba fps_color = shown_ >= target - 1 ? kGood : shown_ >= target * 5 / 6 ? kWarn : kBad;
-        if (generated_.empty()) snprintf(lines[n].text, sizeof lines[n].text, "%d FPS", std::min(shown_, 999));
-        else snprintf(lines[n].text, sizeof lines[n].text, "%d FPS  %d REAL", std::min(shown_, 999),
-                      static_cast<int>(reals_.size()));
-        lines[n++].color = fps_color;
-        if (!NVN_FLAG("no_hud_frametime")) {
-            snprintf(lines[n].text, sizeof lines[n].text, "%.1f MS  1%% LOW %.0f", frame_ms_, low_fps_);
-            lines[n++].color = kText;
+        if (!hidden_) {
+            if (generated_.empty()) snprintf(lines[n].text, sizeof lines[n].text, "%d FPS", std::min(shown_, 999));
+            else snprintf(lines[n].text, sizeof lines[n].text, "%d FPS  %d REAL", std::min(shown_, 999),
+                          static_cast<int>(reals_.size()));
+            lines[n++].color = fps_color();
         }
-        if (!NVN_FLAG("no_hud_cpu")) {
+        if (metrics.frame_time) {
+            if (frame_ms_ > 0) snprintf(lines[n].text, sizeof lines[n].text, "%.1f MS  1%% LOW %.0f", frame_ms_, low_fps_);
+            else snprintf(lines[n].text, sizeof lines[n].text, "N/A MS  1%% LOW N/A");
+            lines[n++].color = frame_ms_ > 0 ? kText : kDim;
+        }
+        if (metrics.cpu) {
             if (cpu_ >= 0) snprintf(lines[n].text, sizeof lines[n].text, "CPU %d%%", cpu_);
-            else snprintf(lines[n].text, sizeof lines[n].text, "CPU --");
-            lines[n++].color = cpu_ >= 85 ? kWarn : kText;
+            else snprintf(lines[n].text, sizeof lines[n].text, "CPU N/A");
+            lines[n++].color = cpu_ >= 85 ? kWarn : cpu_ < 0 ? kDim : kText;
         }
-        if (!NVN_FLAG("no_hud_gpu")) {
+        if (metrics.gpu) {
             if (gpu_ >= 0) snprintf(lines[n].text, sizeof lines[n].text, "GPU %d%%", gpu_);
             else snprintf(lines[n].text, sizeof lines[n].text, "GPU N/A");
             lines[n++].color = gpu_ >= 95 ? kWarn : gpu_ < 0 ? kDim : kText;
         }
-        if (!NVN_FLAG("no_hud_ram")) {
-            snprintf(lines[n].text, sizeof lines[n].text, "RAM %.1f GB  %.1f/%.1f", ram_app_, ram_used_, ram_total_);
+        if (metrics.ram) {
+            if (ram_app_ >= 0 && ram_total_ > 0)
+                snprintf(lines[n].text, sizeof lines[n].text, "RAM %.1f GB  %.1f/%.1f", ram_app_, ram_used_, ram_total_);
+            else if (ram_app_ >= 0) snprintf(lines[n].text, sizeof lines[n].text, "RAM %.1f GB  N/A", ram_app_);
+            else if (ram_total_ > 0) snprintf(lines[n].text, sizeof lines[n].text, "RAM N/A  %.1f/%.1f", ram_used_, ram_total_);
+            else snprintf(lines[n].text, sizeof lines[n].text, "RAM N/A");
             lines[n++].color = ram_total_ > 0 && ram_used_ > ram_total_ * 0.9f ? kWarn : kText;
         }
 #if __has_include("thermal_hud/thermal_hud.h")
-        if (thermal_hud::enabled()) {
+        if (metrics.heat) {
             const auto heat = thermal_hud::current();
             snprintf(lines[n].text, sizeof lines[n].text, "%s", heat.text);
             lines[n].color = heat.tone == thermal_hud::Tone::critical ? kBad :
@@ -623,12 +653,12 @@ private:
             ++n;
         }
 #endif
-        if (building >= 0) {
+        if (const int building = metrics.building; building >= 0) {
             snprintf(lines[n].text, sizeof lines[n].text, "SHADERS %d", building);
             lines[n++].color = building > 0 ? kWarn : kDim;
         }
 #if __has_include("power_hud/power_hud.h")
-        if (!NVN_FLAG("no_hud_power")) {
+        if (metrics.power) {
             const int milliwatts = power_hud::milliwatts();
             if (milliwatts == power_hud::kUnavailable) snprintf(lines[n].text, sizeof lines[n].text, "PWR N/A");
             else snprintf(lines[n].text, sizeof lines[n].text, "PWR %.1f W", milliwatts / 1000.0f);
@@ -648,7 +678,7 @@ private:
         const int h = std::min<int>(kStatsH, n * kStatsLine + 2 * kStatsPad - 6);
         const auto put = [&](int x, int y, Rgba c) {
             if (x < 0 || y < 0 || x >= w || y >= h) return;
-            px[y * static_cast<int>(kStatsW) + x] = bgra ? Rgba{c.b, c.g, c.r, c.a} : c;
+            pixels_[y * static_cast<int>(kStatsW) + x] = std::bit_cast<uint32_t>(bgra ? Rgba{c.b, c.g, c.r, c.a} : c);
         };
         for (int y = 0; y < h; y++)
             for (int x = 0; x < w; x++) put(x, y, kBack);
@@ -671,10 +701,10 @@ private:
         *bh = static_cast<uint32_t>(h);
     }
 
-    void draw(Rgba* px, bool bgra) {
+    void draw(bool bgra) {
         const auto put = [&](int x, int y, Rgba c) {
             if (x < 0 || y < 0 || x >= static_cast<int>(kW) || y >= static_cast<int>(kH)) return;
-            px[y * kW + x] = bgra ? Rgba{c.b, c.g, c.r, c.a} : c;
+            pixels_[y * kW + x] = std::bit_cast<uint32_t>(bgra ? Rgba{c.b, c.g, c.r, c.a} : c);
         };
         const auto rect = [&](int x0, int y0, int w, int h, Rgba c) {
             for (int y = y0; y < y0 + h; y++)
@@ -698,21 +728,18 @@ private:
             text_at_ = last_real_;
             shown_ = static_cast<int>(reals_.size() + generated_.size());
         }
-        // Verde a su ritmo (30, o 60 con LSFG), amarillo si se queda corto, rojo si va mal.
-        const int target = generated_.empty() ? 30 : 60;
-        const Rgba color = shown_ >= target - 1 ? kGood : shown_ >= target * 5 / 6 ? kWarn : kBad;
         char line[8];
         snprintf(line, sizeof line, "%d", std::min(shown_, 999));
         const int scale = shown_ >= 100 ? 2 : 3;
         const int width = (static_cast<int>(strlen(line)) * 6 - 1) * scale;
-        text((static_cast<int>(kW) - width) / 2, (static_cast<int>(kH) - 7 * scale + 1) / 2, scale, line, color);
+        text((static_cast<int>(kW) - width) / 2, (static_cast<int>(kH) - 7 * scale + 1) / 2, scale, line, fps_color());
     }
 
     std::shared_ptr<Buffer> panel_;
     bool panel_bgra_ = false;
     // What the overlay's lines show, read twice a second (sample)
     int64_t sampled_at_ = 0;
-    uint64_t cpu_ticks_ = 0;  // the process's user + system time, in clock ticks, at sampled_at_
+    int64_t cpu_ticks_ = -1;  // the process's user + system time, in clock ticks, at sampled_at_
     int cpu_ = -1, gpu_ = -1, gpu_source_ = -2;  // % (-1: can't be read here); gpu_source_ -2: not looked yet
     float ram_app_ = 0.0f, ram_used_ = 0.0f, ram_total_ = 0.0f;  // GB
     float frame_ms_ = 0.0f, low_fps_ = 0.0f;

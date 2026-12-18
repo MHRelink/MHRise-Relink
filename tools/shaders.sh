@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Compile runtime shaders and the optional MAKO module into checked-in SPIR-V headers.
+# Compile runtime shaders and the optional MAKO and motion filters into checked-in SPIR-V headers.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # The NDK's glslc, or one on the PATH (GLSLC=… overrides both).
@@ -85,6 +85,21 @@ if [ -d "$MAKO_DIR" ]; then
     done
   } > "$MAKO_TMP"
   mv "$MAKO_TMP" "$MAKO_OUT"
+fi
+MOTION_DIR="$ROOT/modules/motion_filter"
+if [ -d "$MOTION_DIR" ]; then
+  for name in fg_median fg_warp; do
+    CLEAN+=("$TMP.$name")
+    {
+      echo "#pragma once"
+      echo "#include <cstdint>"
+      echo "inline constexpr uint32_t k_${name/fg_warp/fg_hud_warp}_spv[] = {"
+      "$GLSLC" -O --target-env=vulkan1.1 -mfmt=num "$MOTION_DIR/$name.comp" -o - | tr -d '\r\n'
+      printf '\n};\n'
+    } > "$TMP.$name"
+  done
+  mv "$TMP.fg_median" "$MOTION_DIR/fg_median.h"
+  mv "$TMP.fg_warp" "$MOTION_DIR/fg_warp.h"
 fi
 mv "$TMP" "$OUT"
 trap - EXIT

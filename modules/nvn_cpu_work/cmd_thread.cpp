@@ -697,16 +697,21 @@ void consumer() {
     for (;;) {
         uint64_t head = g_head.load(std::memory_order_acquire);
         if (head == tail) {
-            bool got = false;
-            for (int spin = 0; spin < 4000 && !got; spin++) {
+            // Cap the yield loop in time without changing its short-gap cadence.
+            const uint64_t spin_until = now_ns() + 128'000;
+            for (unsigned poll = 0;; ++poll) {
                 head = g_head.load(std::memory_order_acquire);
-                got = head != tail;
-                if (!got && spin > 64) std::this_thread::yield();
+                if (head != tail || ((poll & 31) == 31 && now_ns() >= spin_until)) break;
+                if (poll > 64) std::this_thread::yield();
             }
-            if (!got) {
-                const uint32_t seq = g_cseq.load(std::memory_order_acquire);
+            if (head == tail) {
+                // Stay armed across timeouts/signals; sample the ticket before checking for published work.
                 g_csleep.store(1);
-                if (g_head.load() == tail) futex_wait(&g_cseq, seq);
+                for (;;) {
+                    const uint32_t seq = g_cseq.load(std::memory_order_acquire);
+                    if (g_head.load() != tail) break;
+                    futex_wait(&g_cseq, seq);
+                }
                 g_csleep.store(0);
                 continue;
             }
@@ -724,11 +729,6 @@ void consumer() {
                     futex_wake(&g_pseq);
                 }
             }
-        }
-        g_tail.store(tail);
-        if (g_pwait.load()) {
-            g_pseq.fetch_add(1, std::memory_order_release);
-            futex_wake(&g_pseq);
         }
     }
 }

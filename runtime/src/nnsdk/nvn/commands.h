@@ -69,6 +69,10 @@ struct SetRenderTargets {
     ResourceRef<Texture> depth;
     TextureViewDesc depth_view;
 };
+// The list owns the snapshots. An index survives vector growth without inflating every draw and bind.
+struct TargetIndex {
+    size_t slot;
+};
 struct ClearColor {
     int index;
     float color[4];
@@ -94,8 +98,6 @@ struct BindProgram {
     Program* program;
     int stages;
 };
-// Capacidades dentro del comando: cada struct de estos queda en ≤ 128 bytes (lo que ocupa CopyTexture), para
-// que no sean ellos los que fijen el tamaño de Command si SetRenderTargets deja algún día de hacerlo.
 struct BindVertexBuffers {
     int first;
     SmallVector<BufferRange, 6> ranges;
@@ -168,7 +170,6 @@ struct ClearBuffer {
     uint32_t value;
 };
 struct FenceSync {
-    void* sync;
     int flags = 0;
 };
 struct CopyBuffer {
@@ -225,7 +226,7 @@ struct PatchSize {
 
 }  // namespace cmd
 
-using Command = std::variant<cmd::SetRenderTargets, cmd::ClearColor, cmd::ClearDepthStencil, cmd::Viewport,
+using Command = std::variant<cmd::TargetIndex, cmd::ClearColor, cmd::ClearDepthStencil, cmd::Viewport,
                              cmd::Scissor, cmd::DepthRange, cmd::BindProgram, cmd::BindVertexBuffers,
                              cmd::BindUniformBuffers, cmd::BindStorageBuffer, cmd::BindTexture, cmd::BindSampler,
                              BlendState, ColorState, ChannelMaskState, DepthStencilState, PolygonState,
@@ -237,14 +238,16 @@ using Command = std::variant<cmd::SetRenderTargets, cmd::ClearColor, cmd::ClearD
 
 // Las listas se reciclan (cmdbuf.cpp) y vaciarlas no recorre sus ~35k comandos: que siga siendo así.
 static_assert(std::is_trivially_destructible_v<Command> && std::is_trivially_copyable_v<Command>);
-// Las listas cortas no hacen crecer Command (lo fija SetRenderTargets).
-static_assert(sizeof(cmd::BindVertexBuffers) <= sizeof(cmd::SetRenderTargets) &&
-              sizeof(cmd::BindUniformBuffers) <= sizeof(cmd::SetRenderTargets) &&
-              sizeof(cmd::BindVertexAttribs) <= sizeof(cmd::SetRenderTargets) &&
-              sizeof(cmd::BindVertexStreams) <= sizeof(cmd::SetRenderTargets));
+static_assert(sizeof(Command) <= 160);
 
 struct CommandList {
     std::vector<Command> commands;
+    std::vector<cmd::SetRenderTargets> targets;
+    std::vector<void*> fences;  // Submit assigns tickets without walking every command under the queue lock.
+    cmd::TargetIndex save_targets(const cmd::SetRenderTargets& value = {}) {
+        targets.push_back(value);
+        return {targets.size() - 1};
+    }
     // Los elementos de las SmallVector que no caben en su comando: viven lo mismo que la lista.
     std::vector<std::unique_ptr<uint64_t[]>> spilled;
     void* spill(size_t bytes) { return spilled.emplace_back(new uint64_t[(bytes + 7) / 8]).get(); }

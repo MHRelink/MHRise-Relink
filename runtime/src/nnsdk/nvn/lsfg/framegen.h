@@ -19,12 +19,11 @@ namespace lsfg {
 
 struct GeneratedFrame {
     uint32_t present_id = 0;
-    int64_t queued_ns = 0;
-    int64_t desired_ns = 0;
+    int64_t present_ns = 0;  // First queue time, plus one spacing per additional picture.
 };
 
-// Reserve for generated pictures only when requested; otherwise three images for real frames.
-uint32_t swapchain_images(const VkSurfaceCapabilitiesKHR& caps, bool reserve);
+// Reserve space for the whole burst up front so toggling generation does not stall the queue.
+uint32_t swapchain_images(const VkSurfaceCapabilitiesKHR& caps);
 // Called with presentation idle, before replacing the swapchain: discard timing/history across the gap.
 void swapchain_changed();
 
@@ -34,11 +33,10 @@ void swapchain_changed();
 // Tiempo de GPU que hay que reservarle a LSFG en cada frame real (ns; 0 si está apagado): executor.cpp se lo suma al
 // tiempo de GPU que mide la resolución dinámica del juego, para que esta deje sitio al frame generado.
 int64_t reserved_ns();
-// How far apart the pictures of one real frame go on screen (a refresh, or more with a target below the refresh rate):
-// window.cpp presents the real frame this long after the last generated one.
+// Spacing between pictures; the real frame also gets the compositor margin.
 int64_t spacing_ns();
-// Presenta frames generados con el retardo indicado y devuelve el último que se encoló y su objetivo temporal.
-GeneratedFrame present_generated(Window& w, ResourceRef<Texture> t, int64_t lead_ns);
+// Returns the last successfully queued picture, or a zero ID if none were generated.
+GeneratedFrame present_generated(Window& w, ResourceRef<Texture> t);
 
 }  // namespace lsfg
 }  // namespace nvn

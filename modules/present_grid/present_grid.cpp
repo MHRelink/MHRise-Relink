@@ -18,14 +18,13 @@
 namespace nvn::present_grid {
 namespace {
 
-// Reference: mhrise-recomp runtime/src/nnsdk/nvn/window.cpp, GridPacer, commit 416d5ac.
+// Reference: mhrise-recomp runtime/src/nnsdk/nvn/window.cpp, GridPacer, commit 7c05be3.
 class GridPacer {
 public:
     bool next(VkContext* c, Window& w, int64_t period_ns, VkPresentTimeGOOGLE& when) {
-        if (NVN_FLAG("no_present_grid")) return false;
-        frame_rate(w, period_ns);
-        if (!c->display_timing) return false;
+        if (NVN_FLAG("no_present_grid") || !c->display_timing) return false;
         if (w.swapchain != swap_) start(c, w.swapchain);
+        frame_rate(w, period_ns);
         const int64_t now = mono_ns();
         if (now - period_at_ >= 2'000'000'000) ask_period(c, now);
         if (get_past_ && now - past_at_ >= 500'000'000) read_past(c, now);
@@ -134,11 +133,10 @@ private:
     int64_t on_grid(int64_t t) const { return detail::nearest_refresh(t, vsync_, period_); }
     void read_past(VkContext* c, int64_t now) {
         past_at_ = now;
-        VkPastPresentationTimingGOOGLE t[64];
-        uint32_t n = 64;
+        VkPastPresentationTimingGOOGLE t[16];
+        uint32_t n = 16;
         const VkResult r = get_past_(c->device, swap_, &n, t);
         if (r != VK_SUCCESS && r != VK_INCOMPLETE) return;
-        if (r == VK_INCOMPLETE) past_at_ = 0;  // Drain a backlog on the next frame, not half a second later.
         for (uint32_t i = 0; i < n; i++) {
             const int64_t shown = static_cast<int64_t>(t[i].actualPresentTime);
             if (shown <= 0 || shown > now || now - shown > 2'000'000'000) continue;

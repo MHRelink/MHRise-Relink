@@ -81,7 +81,7 @@ struct Slot {
 
 class FrameGen {
 public:
-    uint32_t swapchain_images(const VkSurfaceCapabilitiesKHR& caps, bool reserve);
+    uint32_t swapchain_images(const VkSurfaceCapabilitiesKHR& caps);
     void swapchain_changed() {
         warm_ = 0;
         last_ = {};
@@ -90,22 +90,16 @@ public:
         wanted_frames_ = 0;
         few_images_logged_ = false;
     }
-    void present(Window& w, ResourceRef<Texture> source, int64_t lead_ns);
-    uint64_t generated() const { return total_generated_; }  // desde el arranque (las estadísticas se reinician)
+    void present(Window& w, ResourceRef<Texture> source, GeneratedFrame& last);
     // Lo que le cuesta a la GPU un frame generado (media móvil, ns) mientras LSFG está encendido; 0 apagado.
     int64_t reserved_ns() const {
         return enabled_ ? std::max<int64_t>(cost_ns_.load(std::memory_order_relaxed), 6000000) * (multiplier_ - 1) : 0;
     }
     int64_t spacing_ns() const { return spacing_ns_; }
-    int64_t last_queued_ns() const { return last_queued_ns_; }
-    int64_t last_desired_ns() const { return last_desired_ns_; }
-    uint32_t last_id() const { return last_id_; }
 
 private:
-    uint32_t last_id_ = 0;
     std::atomic<int64_t> cost_ns_{0};
     uint64_t total_generated_ = 0;
-    int64_t last_queued_ns_ = 0, last_desired_ns_ = 0;
     void disable(const std::string& why);
     bool setup();
     void collect(int index);
@@ -122,7 +116,8 @@ private:
     bool wait_generations(uint64_t timeout_ns);
 #endif
     int64_t refresh_ns(const Window& w);
-    void present_extras(Window& w, Slot& s, uint64_t n, int m, int64_t first_desired_ns);
+    bool queue_generated(Window& w, uint32_t image, GeneratedFrame& last);
+    void present_extras(Window& w, Slot& s, uint64_t n, int m, GeneratedFrame& last);
     int multiplier_ = 2, wanted_ = 2, wanted_frames_ = 0;  // pictures per real frame, the real one included
     float chain_time_ = 0.5f;
     int64_t spacing_ns_ = 16666667, refresh_ns_ = 0;
@@ -188,13 +183,13 @@ private:
 
 FrameGen g_framegen;
 
-uint32_t FrameGen::swapchain_images(const VkSurfaceCapabilitiesKHR& caps, bool reserve) {
+uint32_t FrameGen::swapchain_images(const VkSurfaceCapabilitiesKHR& caps) {
     uint32_t n = 3;
-    const std::string dll = reserve ? find_dll() : std::string{};
+    const std::string dll = find_dll();
     if (!dll.empty()) {
         n = 4 + kMaxExtra;
         NVN_LOG("lsfg: hay %s: swapchain de %u imágenes (los frames generados y el real van seguidos)\n", dll.c_str(), n);
-    } else if (reserve && (Motion::available() || want_mako())) {
+    } else if (Motion::available() || want_mako()) {
         n = 4 + kMaxExtra;
         NVN_LOG("lsfg: sin Lossless.dll, generador Vulkan disponible: swapchain de %u imágenes\n", n);
     }
@@ -634,15 +629,11 @@ bool FrameGen::record_blit(hud::Uploads& uploads, VkCommandBuffer blit, const Wi
     return true;
 }
 
-void FrameGen::present(Window& w, ResourceRef<Texture> source, int64_t lead_ns) {
+void FrameGen::present(Window& w, ResourceRef<Texture> source, GeneratedFrame& last) {
     const bool on = NVN_FLAG("lsfg");
     const Clock::time_point now = Clock::now();
-    // Adaptive pacing must not count the previous generator's waits as game time.
-    struct LastPresent {
-        Clock::time_point& value;
-        ~LastPresent() { value = Clock::now(); }
-    } last_present{last_};
     const double dt = last_ == Clock::time_point{} ? 0.0 : ms_between(last_, now);
+    last_ = now;
     if (state_ == State::Failed || (!on && !enabled_ && !chain_ && !retired_)) return;  // apagado: casi gratis
     VkContext* c = vk();
     if (!c || !w.swapchain) return;
@@ -698,7 +689,7 @@ void FrameGen::present(Window& w, ResourceRef<Texture> source, int64_t lead_ns) 
         warm_ = 0;
         return;
     }
-    if (w.images.size() < 4) {  // the surface may not allow enough images, or the live flag changed after the rebuild check
+    if (w.images.size() < 4) {  // the surface may not allow enough images
         if (!few_images_logged_)
             NVN_LOG("lsfg: el swapchain tiene %zu imágenes; hacen falta al menos 4 para generar\n",
                     w.images.size());
@@ -828,23 +819,27 @@ void FrameGen::present(Window& w, ResourceRef<Texture> source, int64_t lead_ns) 
     warm_++;
     if (!generate) return;
 
-    // presentID impar (2k+1): window.cpp pregunta luego cuándo salió en pantalla (VK_GOOGLE_display_timing).
-    const int64_t queued_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
-    const int64_t desired_ns = queued_ns + std::max<int64_t>(lead_ns, 0);
-    VkPresentTimeGOOGLE when{static_cast<uint32_t>(2 * total_generated_ + 1), static_cast<uint64_t>(desired_ns)};
-    VkResult r = w.queue_image(image, &when);
-    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_SURFACE_LOST_KHR) return;
-    if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR)
-        return disable(std::string("vkQueuePresentKHR: ") + vk_result_name(r));
-    generated_++;
-    hud::generated_frame();
-    last_id_ = when.presentID;
-    total_generated_++;
-    last_queued_ns_ = queued_ns;
-    last_desired_ns_ = desired_ns;
+    if (!queue_generated(w, image, last)) return;
     if (!announced_) NVN_LOG("lsfg: generando: un frame intermedio entre cada par de frames reales\n");
     announced_ = true;
-    if (m > 2) present_extras(w, s, n, m, desired_ns);
+    if (m > 2) present_extras(w, s, n, m, last);
+}
+
+bool FrameGen::queue_generated(Window& w, uint32_t image, GeneratedFrame& last) {
+    // The first picture is untimed. Space extras from its queue time, not from the time each blit finishes.
+    const int64_t desired_ns = last.present_id ? last.present_ns + spacing_ns_ : 0;
+    VkPresentTimeGOOGLE when{static_cast<uint32_t>(2 * total_generated_ + 1), static_cast<uint64_t>(desired_ns)};
+    const int64_t present_ns = desired_ns ? desired_ns :
+        std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
+    const VkResult r = w.queue_image(image, &when);
+    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_SURFACE_LOST_KHR) return false;
+    if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR)
+        return disable(std::string("vkQueuePresentKHR: ") + vk_result_name(r)), false;
+    generated_++;
+    hud::generated_frame();
+    total_generated_++;
+    last = {when.presentID, present_ns};
+    return true;
 }
 
 #if !NVN_LSFG_GPU_TIMESTAMP
@@ -883,7 +878,7 @@ int64_t FrameGen::refresh_ns(const Window& w) {
 // passes) are kept, so each is only the last part of the generation, its blit and its present, spaced spacing_ns_
 // apart. One that can't get a swapchain image (or, with LSFG, waits too long for the one before) ends the run; the
 // real frame follows as always.
-void FrameGen::present_extras(Window& w, Slot& s, uint64_t n, int m, int64_t first_desired_ns) {
+void FrameGen::present_extras(Window& w, Slot& s, uint64_t n, int m, GeneratedFrame& last) {
     VkContext* c = vk();
 #if !NVN_LSFG_GPU_TIMESTAMP
     const bool lsfg = chain_->name()[0] == 'L';
@@ -936,38 +931,23 @@ void FrameGen::present_extras(Window& w, Slot& s, uint64_t n, int m, int64_t fir
         if (VkResult q = vkQueueSubmit(c->queue, 2, si, e.done); q != VK_SUCCESS)
             return disable(std::string("vkQueueSubmit: ") + vk_result_name(q));
         e.pending = true;
-        const int64_t queued_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                      Clock::now().time_since_epoch()).count();
-        const int64_t desired_ns = first_desired_ns + (k - 1) * spacing_ns_;
-        VkPresentTimeGOOGLE when{static_cast<uint32_t>(2 * total_generated_ + 1),
-                                 static_cast<uint64_t>(desired_ns)};
-        r = w.queue_image(image, &when);
-        if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_SURFACE_LOST_KHR) return;
-        if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR)
-            return disable(std::string("vkQueuePresentKHR: ") + vk_result_name(r));
-        generated_++;
-        hud::generated_frame();
-        last_id_ = when.presentID;
-        total_generated_++;
-        last_queued_ns_ = queued_ns;
-        last_desired_ns_ = desired_ns;  // (the real one goes spacing_ns_ after this)
+        if (!queue_generated(w, image, last)) return;
     }
 }
 
 }  // namespace
 
-uint32_t swapchain_images(const VkSurfaceCapabilitiesKHR& caps, bool reserve) { return g_framegen.swapchain_images(caps, reserve); }
+uint32_t swapchain_images(const VkSurfaceCapabilitiesKHR& caps) { return g_framegen.swapchain_images(caps); }
 void swapchain_changed() { g_framegen.swapchain_changed(); }
 
 int64_t reserved_ns() { return g_framegen.reserved_ns(); }
 
 int64_t spacing_ns() { return g_framegen.spacing_ns(); }
 
-GeneratedFrame present_generated(Window& w, ResourceRef<Texture> t, int64_t lead_ns) {
-    const uint64_t before = g_framegen.generated();
-    g_framegen.present(w, t, lead_ns);
-    if (g_framegen.generated() == before) return {};
-    return {g_framegen.last_id(), g_framegen.last_queued_ns(), g_framegen.last_desired_ns()};
+GeneratedFrame present_generated(Window& w, ResourceRef<Texture> t) {
+    GeneratedFrame last;
+    g_framegen.present(w, t, last);
+    return last;
 }
 
 }  // namespace nvn::lsfg
